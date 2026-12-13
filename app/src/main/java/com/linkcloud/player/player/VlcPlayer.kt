@@ -39,7 +39,10 @@ data class VlcState(
     val ended: Boolean = false,
     /** Reached Playing at least once since the last [VlcPlayer.open]. */
     val started: Boolean = false,
+    /** Where the picture is; set at once on open / seek, then from LibVLC's reports. */
     val timeMs: Long = 0,
+    /** The last time LibVLC itself reported (-1 = none since open): the stall check and seek-bar anchors use only these. */
+    val reportedTimeMs: Long = -1,
     val lengthMs: Long = 0,
     val audioTracks: List<Track> = emptyList(),
     val audioTrack: Int = -1,
@@ -78,6 +81,10 @@ class VlcPlayer(private val libVlc: LibVLC) {
     val events: SharedFlow<VlcEvent> = _events.asSharedFlow()
 
     val isPlaying: Boolean get() = !released && player.isPlaying
+
+    /** Playing, or meant to be and waiting for data (the stall check, PLAN.md 6.6). */
+    val isPlayingOrBuffering: Boolean
+        get() = !released && player.playerState.let { it == IMedia.State.Playing || it == LIBVLC_BUFFERING }
     val timeMs: Long get() = if (released) 0 else player.time
     val lengthMs: Long get() = if (released) 0 else player.length
 
@@ -129,8 +136,9 @@ class VlcPlayer(private val libVlc: LibVLC) {
         if (!released) player.play()
     }
 
+    /** Also while buffering (the stall hold pauses a player that is waiting for data). */
     fun pause() {
-        if (!released && player.isPlaying) player.pause()
+        if (!released) player.pause()
     }
 
     fun stop() {
@@ -217,7 +225,9 @@ class VlcPlayer(private val libVlc: LibVLC) {
                 _state.update { it.copy(playing = false, opening = false, bufferingPercent = null) }
                 _events.tryEmit(VlcEvent.Error)
             }
-            MediaPlayer.Event.TimeChanged -> _state.update { it.copy(timeMs = event.timeChanged, opening = false) }
+            MediaPlayer.Event.TimeChanged -> _state.update {
+                it.copy(timeMs = event.timeChanged, reportedTimeMs = event.timeChanged, opening = false)
+            }
             MediaPlayer.Event.LengthChanged -> _state.update { it.copy(lengthMs = event.lengthChanged) }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
                 refreshTracks()
@@ -264,3 +274,6 @@ class VlcPlayer(private val libVlc: LibVLC) {
         }
     }
 }
+
+/** libvlc_Buffering: in libvlc's state enum, but not in the Java IMedia.State constants. */
+private const val LIBVLC_BUFFERING = 2

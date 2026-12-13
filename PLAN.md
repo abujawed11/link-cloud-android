@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phases 0–1 done** · Phase 2 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phases 0–1 done** · Phases 2–3 code done, checking on the phone · Created 2026-12-13 · Updated 2026-12-13
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -12,7 +12,7 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | 0 — Setup and spike | ✅ Done | 6 / 6 |
 | 1 — Login and library | ✅ Done | 3 / 3 |
 | 2 — Player core | 🟡 In progress | 0 / 5 |
-| 3 — Prefetch buffer | ⬜ Not started | 0 / 4 |
+| 3 — Prefetch buffer | 🟡 In progress | 0 / 4 |
 | 4 — Background, PiP, media session | ⬜ Not started | 0 / 3 |
 | 5 — Library actions and live updates | ⬜ Not started | 0 / 5 |
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
@@ -232,7 +232,7 @@ Same set as Windows, adapted for touch:
 
 ### 5.7 Background, PiP, media session
 - `PlaybackService` = Media3 `MediaSessionService` with `foregroundServiceType="mediaPlayback"`. It **owns** the `VlcPlayer`, so playback survives the screen being rotated or the activity going away.
-- `VlcSessionPlayer extends SimpleBasePlayer`: maps play/pause/seek/position/duration/metadata (title + thumbnail) to LibVLC. That gives the media notification, lock screen controls, and headset/Bluetooth buttons.
+- `VlcSessionPlayer extends SimpleBasePlayer` (a Media3 player wrapping `VlcPlayer`): maps play/pause/seek/position/duration/metadata (title + thumbnail) to LibVLC. That gives the media notification, lock screen controls, and headset/Bluetooth buttons.
 - **Picture-in-Picture**: `setAutoEnterEnabled(true)` (API 31+) or enter on `onUserLeaveHint`; aspect ratio from the video size; PiP actions: play/pause, ±10 s.
 - **Leaving the app** (screen off / app left without PiP): playback **pauses** (decided 2026-12-13). No background-audio option for now.
 - **Audio focus**: pause on a phone call or another app's audio; duck for notifications. **Pause when headphones are unplugged** (`ACTION_AUDIO_BECOMING_NOISY`).
@@ -456,12 +456,20 @@ Notes from Phase 2:
 - Long pause: resuming after more than 30 s paused, or after the audio output changed while paused (headphones / Bluetooth connected or removed), seeks to the current position first. Logged in `app.log` ("resume after … pause").
 
 ### Phase 3 — Prefetch buffer (6–9 days)
-- [ ] `StreamCacheProxy` port (section 6) + MockWebServer tests.
-- [ ] Seek bar cached ranges + time anchors; buffering speed indicator.
-- [ ] Stall hold; fallback to direct streaming; metered-network rules; stale cache cleanup at start.
-- [ ] `stream.log` in the same format as Windows.
+- [ ] `StreamCacheProxy` port (section 6) + tests. *(Code done 2026-12-13; to check on the phone.)*
+- [ ] Seek bar cached ranges + time anchors; buffering speed indicator. *(Code done.)*
+- [ ] Stall hold; fallback to direct streaming; metered-network rules; stale cache cleanup at start. *(Code done.)*
+- [ ] `stream.log` in the same format as Windows. *(Code done.)*
 
 **Done when:** `stream.log` from a 1-hour session looks "healthy" as defined in `stream-cache-and-playback-fixes.md` §4; turning Wi-Fi off for 30 s mid-video gives a clean hold and resume with no smeared picture; seeking into a buffered range is instant.
+
+Notes from Phase 3:
+- Files: `player/stream/StreamCacheProxy.kt` (the port: local server, chunk store, downloader in one class, like Windows), `LocalHttp.kt` (request / Range parsing), `TimeAnchors.kt` (byte → time for the seek bar), `StreamCacheFactory.kt` (Hilt; storage budget, metered-network rule, stale cleanup). Not split into `LocalHttpServer` / `ChunkStore` / `FetchLoop` as 6.2 suggested: they share one lock and its invariants, so one class stays easier to check against the Windows code.
+- Threads instead of coroutines: one accepts VLC's connections, one per connection, one downloads. A `ReentrantLock` + `Condition` replaces `_gate` + the `TaskCompletionSource` signal (waiters re-check after every wake-up, with a timeout). Cancelling a run (`Call.cancel()`) goes through a small executor, never under the lock. The stall timeout is OkHttp's read timeout (20 s).
+- Numbers: 2 MB chunks, 1 GB cache (≤ ¼ of allocatable storage), 256 MB read-ahead, refill every 32 MB. Healthy `stream.log` therefore shows one ~32 MB refill run at a time (Windows: ~64 MB).
+- Mobile data: `StreamCacheFactory.watchNetwork` re-applies the read-ahead when the network changes between metered and unmetered; the choice is stored in prefs `settings` / `mobile_prefetch` (Off 32 MB / Small 64 MB / **Full**), default Full as decided. The Settings screen (Phase 7) only needs to write that value.
+- Player (`PlayerViewModel`): proxy started before the first open (in the background); if it can't start, or gives up later, the player streams the server URL directly (logged in `stream.log`). Every 500 ms: cached ranges (mapped through time anchors), download speed, stall hold (same rules as 6.6). The seek bar is now drawn by the app (played red, downloaded light grey) instead of Material's Slider, which can't show ranges. `VlcState.reportedTimeMs` = times LibVLC itself reported, so instant seek updates don't count as playback moving.
+- Tests: `LocalHttpTest`, `TimeAnchorsTest` (unit tests); `StreamCacheProxyTest` is an **instrumented** test (`./gradlew connectedDebugAndroidTest`, on the phone or emulator), against a small local test server (`TestOrigin`) instead of MockWebServer: OkHttp's Android build can't run cleartext HTTP in plain JVM tests. Covers all of 6.7.
 
 ### Phase 4 — Background, PiP, media session (3–5 days)
 - [ ] `PlaybackService` (Media3 `MediaSessionService`) owning the player; `VlcSessionPlayer` adapter.

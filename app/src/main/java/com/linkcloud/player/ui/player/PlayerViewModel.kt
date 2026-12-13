@@ -22,6 +22,10 @@ import com.linkcloud.player.player.VideoScale
 import com.linkcloud.player.player.VlcEvent
 import com.linkcloud.player.player.VlcPlayer
 import com.linkcloud.player.player.VlcState
+import com.linkcloud.player.player.stream.StreamCacheFactory
+import com.linkcloud.player.player.stream.StreamCacheProxy
+import com.linkcloud.player.player.stream.StreamNetworkState
+import com.linkcloud.player.player.stream.TimeAnchors
 import com.linkcloud.player.ui.PlayerRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -39,7 +43,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
+import kotlin.math.abs
 
 /** Choices the user made in the player (kept across reconnects). */
 data class PlayerSettings(
@@ -53,10 +59,21 @@ data class PlayerSettings(
     val externalSubtitles: List<String> = emptyList(),
 )
 
+/** What the prefetch proxy adds to the screen (PLAN.md 6.6). */
+data class StreamUi(
+    /** Downloaded ranges, as fractions (0-1) of the duration, for the seek bar. */
+    val cached: List<ClosedFloatingPointRange<Float>> = emptyList(),
+    /** "Buffering… 4.5 MB/s" / "Connection lost - reconnecting…" while playback waits for the network. */
+    val netText: String? = null,
+    /** Paused by the stall hold (not by the user): shown as playing. */
+    val holding: Boolean = false,
+)
+
 data class PlayerUi(
     val title: String,
     val vlc: VlcState = VlcState(),
     val settings: PlayerSettings = PlayerSettings(),
+    val stream: StreamUi = StreamUi(),
     /** "Connection lost - reconnecting…" (attempt n). */
     val reconnecting: Boolean = false,
     val error: String? = null,
@@ -65,6 +82,9 @@ data class PlayerUi(
 ) {
     val loading: Boolean get() = error == null && (vlc.opening || reconnecting)
     val buffering: Float? get() = if (error == null && !vlc.opening) vlc.bufferingPercent else null
+
+    /** Playing, or held by the stall hold (which resumes by itself). */
+    val playingOrHeld: Boolean get() = vlc.playing || stream.holding
 }
 
 /**
@@ -80,6 +100,7 @@ class PlayerViewModel @Inject constructor(
     private val api: ApiClient,
     private val auth: AuthRepository,
     private val sync: ProgressSync,
+    private val streamCache: StreamCacheFactory,
 ) : ViewModel() {
 
     private val route: PlayerRoute = savedStateHandle.toRoute()
@@ -88,14 +109,16 @@ class PlayerViewModel @Inject constructor(
     private val vlcState = MutableStateFlow(VlcState())
     private val settings = MutableStateFlow(PlayerSettings())
     private val status = MutableStateFlow(Status())
+    private val stream = MutableStateFlow(StreamUi())
 
     private data class Status(val reconnecting: Boolean = false, val error: String? = null)
 
-    val ui: StateFlow<PlayerUi> = combine(vlcState, settings, status) { v, s, st ->
+    val ui: StateFlow<PlayerUi> = combine(vlcState, settings, status, stream) { v, s, st, sm ->
         PlayerUi(
             title = route.title,
             vlc = v,
             settings = s,
+            stream = sm,
             reconnecting = st.reconnecting,
             error = st.error,
             canTrySoftware = s.hardware,
@@ -132,6 +155,30 @@ class PlayerViewModel @Inject constructor(
     // from where the picture has got to.
     private var seekTarget: Long? = null
     private var seekTargetAt = 0L
+
+    // ── Prefetch proxy (PLAN.md 6); null = streaming the server URL directly ──
+    private var proxy: StreamCacheProxy? = null
+    private var networkWatch: AutoCloseable? = null
+    private var bufferJob: Job? = null
+    private val anchors = TimeAnchors()
+    private var lastDownloaded = 0L
+    private var lastSpeedSample = SystemClock.elapsedRealtime()
+    private var speedBps = 0.0
+
+    // ── Stall hold (port of the Windows UpdateBuffered / ResumeAfterStall) ──
+    // While VLC is starved of data its clock keeps running, so when data
+    // returns every frame is "late" and the decoder drops reference frames to
+    // catch up: seconds of smeared, over-bright picture. So a real stall
+    // pauses playback, and once data flows again it seeks back to where the
+    // picture froze: a seek restarts decoding cleanly from a keyframe.
+    private var revealed = false            // LibVLC has reported a time at least once
+    private var stallHold = false           // paused by us because of a stall (not by the user)
+    private var resyncAtMs: Long? = null    // seek here before playing on after a stall
+    private var dataFlowingSince: Long? = null
+    private var lastSeenTime = -1L
+    private var lastTimeAdvance = SystemClock.elapsedRealtime()
+    private var pendingSeekMs: Long? = null // target of the last seek, until playback gets there
+    private var pendingSeekAt = 0L
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val audioDevices = object : AudioDeviceCallback() {
@@ -186,15 +233,72 @@ class PlayerViewModel @Inject constructor(
         p.attach(v)
         if (!opened) {
             opened = true
-            open(route.startMs)
+            viewModelScope.launch {
+                startStreamCache()
+                if (!cleared) open(route.startMs)
+            }
         }
+    }
+
+    /** Starts the prefetch proxy; without it (it couldn't start) the server URL is played directly. */
+    private suspend fun startStreamCache() {
+        val origin = try {
+            api.buildStreamUrl(route.fileId)
+        } catch (e: Exception) {
+            return // open() reports it
+        }
+        val started = streamCache.start(origin) { renewStreamUrl() } ?: return
+        if (cleared) {
+            started.close()
+            return
+        }
+        proxy = started
+        networkWatch = streamCache.watchNetwork { started.setReadAheadLimit(it) }
+        bufferJob = viewModelScope.launch {
+            while (true) {
+                delay(BUFFER_TICK_MS)
+                updateBuffered()
+            }
+        }
+    }
+
+    /**
+     * For the proxy, when the server rejects the stream URL's login token
+     * mid-playback (on the proxy's thread): signs in again with the saved login
+     * if the session really expired. Null = can't.
+     */
+    private suspend fun renewStreamUrl(): String? = try {
+        if (api.me() != null || auth.renew()) api.buildStreamUrl(route.fileId) else null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.write("stream.log", "session renew failed: ${e.message}")
+        null
+    }
+
+    /** The proxy gave up (or the player is closing): stream directly from now on. */
+    private fun dropProxy() {
+        bufferJob?.cancel()
+        bufferJob = null
+        networkWatch?.close()
+        networkWatch = null
+        proxy?.close()
+        proxy = null
+        anchors.clear()
+        stallHold = false
+        resyncAtMs = null
+        stream.value = StreamUi()
     }
 
     // ───────────────────────── Opening / reconnecting ─────────────────────────
 
     private fun open(startMs: Long) {
         val p = player ?: return
-        val url = try {
+        if (proxy?.isFailed == true) {
+            AppLog.write("stream.log", "stream cache failed, switching to direct streaming")
+            dropProxy()
+        }
+        val url = proxy?.url ?: try {
             api.buildStreamUrl(route.fileId)
         } catch (e: Exception) {
             status.update { it.copy(error = "Not signed in. Go back and sign in again.") }
@@ -206,12 +310,32 @@ class PlayerViewModel @Inject constructor(
         ended = false
         pausedAt = null
         reapplyUntil = SystemClock.elapsedRealtime() + REAPPLY_WINDOW_MS
+        // Like the Windows OnPlaybackRestarting: a reopen resets the stall hold,
+        // and its first request gives the seek bar a time anchor.
+        stallHold = false
+        resyncAtMs = null
+        dataFlowingSince = null
+        pendingSeekMs = startMs
+        pendingSeekAt = SystemClock.elapsedRealtime() + 10_000 // hold it while it reconnects
+        proxy?.let { if (startMs > 0) anchors.expect(startMs, it.newestRequest.id, p.timeMs) }
+        stream.update { it.copy(holding = false, netText = null) }
         p.open(url, startMs, s.hardware, s.externalSubtitles.map(Uri::parse))
         AppLog.write("app.log", "open file ${route.fileId} at $startMs ms, hw=${s.hardware}")
     }
 
     private fun onVlcState(v: VlcState) {
         vlcState.value = v
+        val reported = v.reportedTimeMs
+        if (reported >= 0 && reported != lastSeenTime) {
+            revealed = true
+            lastSeenTime = reported
+            lastTimeAdvance = SystemClock.elapsedRealtime()
+            proxy?.let { anchors.noteTime(reported, it.newestRequest.id) }
+            pendingSeekMs?.let { target ->
+                // Playback has got to the seek target (or it's been a while).
+                if (abs(reported - target) < 2_000 || SystemClock.elapsedRealtime() - pendingSeekAt > 4_000) pendingSeekMs = null
+            }
+        }
         if (v.timeMs > 0) {
             lastTimeMs = v.timeMs
             // Playing fine for a while since the last reconnect: reset the budget.
@@ -229,6 +353,7 @@ class PlayerViewModel @Inject constructor(
             }
             VlcEvent.TracksChanged -> if (SystemClock.elapsedRealtime() < reapplyUntil) reapplyTracks()
             VlcEvent.Paused -> {
+                if (stallHold) return // held for the network, not paused by the user
                 if (pausedAt == null) pausedAt = SystemClock.elapsedRealtime()
                 // Saved straight away, so another device sees where it was paused.
                 saveProgress(force = true)
@@ -249,7 +374,8 @@ class PlayerViewModel @Inject constructor(
         val v = vlcState.value
         // A decoder that can't take the file fails before the first frame: try
         // software once (PLAN.md 5.1) before treating it as a network problem.
-        if (!v.started && settings.value.hardware && !triedSoftware) {
+        // (Not when the proxy gave up: that error is the network's, not the decoder's.)
+        if (!v.started && settings.value.hardware && !triedSoftware && proxy?.isFailed != true) {
             triedSoftware = true
             AppLog.write("app.log", "playback error before start with hardware decoding; retrying file ${route.fileId} in software")
             settings.update { it.copy(hardware = false) }
@@ -326,6 +452,16 @@ class PlayerViewModel @Inject constructor(
 
     fun togglePlay() {
         val p = player ?: return
+        if (stallHold) {
+            // Pressed while held for the network: becomes an ordinary pause by
+            // the user (no auto-resume). The next play still resyncs.
+            stallHold = false
+            pausedAt = SystemClock.elapsedRealtime()
+            p.pause()
+            stream.update { it.copy(holding = false) }
+            saveProgress(force = true)
+            return
+        }
         if (p.isPlaying) pause() else play()
     }
 
@@ -339,7 +475,12 @@ class PlayerViewModel @Inject constructor(
         // device wakes up late and VLC drops ~1.5 s of sound to resync. Seeking to
         // the current position restarts audio and video together cleanly.
         val pausedFor = pausedAt?.let { SystemClock.elapsedRealtime() - it }
-        if (pausedFor != null && (pausedFor > LONG_PAUSE_MS || audioRouteChanged)) {
+        val resync = resyncAtMs
+        if (resync != null) {
+            // Paused by the user during a stall hold: resume where the picture froze.
+            resyncAtMs = null
+            seekInternal(resync)
+        } else if (pausedFor != null && (pausedFor > LONG_PAUSE_MS || audioRouteChanged)) {
             val at = p.timeMs
             if (at > 0) {
                 AppLog.write(
@@ -347,7 +488,7 @@ class PlayerViewModel @Inject constructor(
                     "resume after ${pausedFor / 1000} s pause" + (if (audioRouteChanged) " (audio output changed)" else "") +
                         ": seeking to $at ms first",
                 )
-                p.seekTo(at)
+                seekInternal(at)
             }
         }
         pausedAt = null
@@ -360,17 +501,105 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekTo(ms: Long) {
-        val p = player ?: return
+        player ?: return
         val length = vlcState.value.lengthMs
         val target = if (length > 0) ms.coerceIn(0, (length - 500).coerceAtLeast(0)) else ms.coerceAtLeast(0)
         seekTarget = target
         seekTargetAt = SystemClock.elapsedRealtime()
+        resyncAtMs = null // the user's seek restarts decoding anyway
         if (vlcState.value.ended) {
             open(target)
             return
         }
+        seekInternal(target)
+    }
+
+    private fun seekInternal(target: Long) {
+        val p = player ?: return
+        pendingSeekMs = target
+        pendingSeekAt = SystemClock.elapsedRealtime()
+        proxy?.let { anchors.expect(target, it.newestRequest.id, p.timeMs) }
         p.seekTo(target)
     }
+
+    // ───────────────────────── Prefetch: seek-bar ranges, speed, stall hold ─────────────────────────
+
+    /**
+     * Every 500 ms while the proxy is in use: cached ranges for the seek bar,
+     * the download speed, and a "Buffering" / "Reconnecting" indicator (plus
+     * the stall hold) when the video is stuck waiting for the network.
+     */
+    private fun updateBuffered() {
+        val px = proxy ?: return
+        val p = player ?: return
+        val now = SystemClock.elapsedRealtime()
+
+        anchors.tryAdd(p.timeMs, p.lengthMs, px.newestRequest, px.length)?.let { AppLog.write("stream.log", it) }
+        val cached = px.cachedRanges().map {
+            anchors.byteToTime(it.start).toFloat()..anchors.byteToTime(it.end).toFloat()
+        }
+
+        val downloadedNow = px.bytesDownloaded
+        val dt = (now - lastSpeedSample) / 1000.0
+        if (dt > 0) {
+            val instant = (downloadedNow - lastDownloaded) / dt
+            speedBps = if (speedBps <= 0) instant else speedBps * 0.7 + instant * 0.3
+        }
+        lastDownloaded = downloadedNow
+        lastSpeedSample = now
+
+        // VLC keeps ~1 s decoded, so a short wait on the network is invisible;
+        // only react once playback itself has stopped moving.
+        val stall = px.currentStallMs
+        val stuck = revealed && p.isPlayingOrBuffering && stall != null && stall > 1_500 && now - lastTimeAdvance > 1_000
+
+        if (stuck && !stallHold) {
+            // Playback has run dry: hold it (VLC applies the pause as soon as
+            // its blocked read returns) and remember where it froze. Nothing
+            // played yet (a cold start that stalls): resync to where it was
+            // opened, not 0, which would lose the resume point.
+            stallHold = true
+            resyncAtMs = pendingSeekMs ?: (if (lastSeenTime > 0) lastSeenTime else route.startMs)
+            dataFlowingSince = null
+            p.pause()
+            AppLog.write("stream.log", "playback stalled at $resyncAtMs ms - holding until data flows again")
+        }
+        if (stallHold) {
+            // Resume once the stream has been delivering again for a moment, so
+            // there's a small cushion rather than another stall a second later.
+            if (px.currentStallMs == null) {
+                val since = dataFlowingSince ?: now.also { dataFlowingSince = it }
+                if (now - since >= STALL_RESUME_CUSHION_MS) resumeAfterStall()
+            } else {
+                dataFlowingSince = null
+            }
+        }
+
+        val netText = if (stuck || stallHold) {
+            if (px.networkState == StreamNetworkState.Reconnecting) "Connection lost - reconnecting…"
+            else "Buffering…  ${formatSpeed(speedBps)}"
+        } else {
+            null
+        }
+        stream.value = StreamUi(cached, netText, stallHold)
+    }
+
+    private fun resumeAfterStall() {
+        val p = player ?: return
+        stallHold = false
+        // The picture was frozen on purpose; don't count that as a new stall.
+        lastTimeAdvance = SystemClock.elapsedRealtime()
+        resyncAtMs?.let {
+            resyncAtMs = null
+            seekInternal(it)
+        }
+        p.play()
+        AppLog.write("stream.log", "data flowing again - resuming playback")
+    }
+
+    private fun formatSpeed(bytesPerSecond: Double): String =
+        if (bytesPerSecond >= 1024 * 1024) String.format(Locale.US, "%.1f MB/s", bytesPerSecond / (1024 * 1024))
+        else String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1024)
 
     /** ±10 s etc. Stacks: quick repeated skips count from the previous target. */
     fun skip(deltaMs: Long) {
@@ -489,6 +718,7 @@ class PlayerViewModel @Inject constructor(
         player?.release()
         player = null
         view = null
+        dropProxy() // returns at once; the cache folder is deleted in the background
     }
 
     private companion object {
@@ -498,6 +728,9 @@ class PlayerViewModel @Inject constructor(
         const val LONG_PAUSE_MS = 30_000L
         /** After (re)opening, track choices are re-applied as LibVLC reports the tracks. */
         const val REAPPLY_WINDOW_MS = 5_000L
+        const val BUFFER_TICK_MS = 500L
+        /** Data must flow this long before a stall hold resumes. */
+        const val STALL_RESUME_CUSHION_MS = 2_000L
     }
 }
 

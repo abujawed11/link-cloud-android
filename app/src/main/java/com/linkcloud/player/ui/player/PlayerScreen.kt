@@ -140,7 +140,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
         if (uri != null) vm.addSubtitleFile(uri) { message -> scope.launch { snackbar.showSnackbar(message) } }
     }
 
-    PlayerWindowEffect(activity, landscape = landscape, keepScreenOn = ui.vlc.playing)
+    PlayerWindowEffect(activity, landscape = landscape, keepScreenOn = ui.playingOrHeld)
     // Leaving the app pauses (decided 2026-12-13; PiP comes with Phase 4).
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.pause() }
 
@@ -152,8 +152,8 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
     }
 
     // Auto-hide after 3 s while playing; always shown when paused.
-    LaunchedEffect(controlsVisible, ui.vlc.playing, touchCount, sheet) {
-        if (controlsVisible && ui.vlc.playing && sheet == PlayerSheet.None) {
+    LaunchedEffect(controlsVisible, ui.playingOrHeld, touchCount, sheet) {
+        if (controlsVisible && ui.playingOrHeld && sheet == PlayerSheet.None) {
             delay(3_000)
             controlsVisible = false
         }
@@ -347,13 +347,13 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             }
         }
 
-        if (ui.error == null && (ui.loading || ui.buffering != null)) {
+        if (ui.error == null && (ui.loading || ui.buffering != null || ui.stream.netText != null)) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(color = Accent)
                 val text = when {
                     ui.reconnecting -> "Connection lost - reconnecting…"
                     ui.loading -> "Loading…"
-                    else -> "Buffering… ${ui.buffering?.toInt() ?: 0}%"
+                    else -> ui.stream.netText ?: "Buffering… ${ui.buffering?.toInt() ?: 0}%"
                 }
                 Text(text, color = Color.White, modifier = Modifier.padding(top = 12.dp))
             }
@@ -376,7 +376,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
 
         // ───────── Controls ─────────
         AnimatedVisibility(
-            visible = !locked && ui.error == null && (controlsVisible || !ui.vlc.playing),
+            visible = !locked && ui.error == null && (controlsVisible || !ui.playingOrHeld),
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),

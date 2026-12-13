@@ -1,7 +1,10 @@
 package com.linkcloud.player.ui.player
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,20 +37,23 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,7 +116,7 @@ fun PlayerControls(
         }
 
         // ───── Centre: ⟲10, play / pause, 10⟳ (hidden while the spinner shows) ─────
-        if (!ui.loading && ui.buffering == null) {
+        if (!ui.loading && ui.buffering == null && ui.stream.netText == null) {
             Row(
                 Modifier.align(Alignment.Center),
                 horizontalArrangement = Arrangement.spacedBy(48.dp),
@@ -120,10 +126,10 @@ fun PlayerControls(
                 RoundButton(
                     when {
                         ui.vlc.ended -> Icons.Default.Replay
-                        ui.vlc.playing -> Icons.Default.Pause
+                        ui.playingOrHeld -> Icons.Default.Pause
                         else -> Icons.Default.PlayArrow
                     },
-                    if (ui.vlc.playing) "Pause" else "Play",
+                    if (ui.playingOrHeld) "Pause" else "Play",
                     size = 72,
                     iconSize = 48,
                     filled = true,
@@ -196,22 +202,19 @@ private fun SeekBar(
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(formatTime(shownTime), color = Color.White, fontSize = 13.sp, modifier = Modifier.width(64.dp))
-        Slider(
-            value = fraction,
-            onValueChange = {
+        SeekTrack(
+            fraction = fraction,
+            cached = ui.stream.cached,
+            dragging = dragFraction != null,
+            enabled = length > 0,
+            onDrag = {
                 dragFraction = it
                 onScrubbing()
             },
-            onValueChangeFinished = {
+            onDragEnd = {
                 dragFraction?.let { onSeek((it * length).toLong()) }
                 dragFraction = null
             },
-            enabled = length > 0,
-            colors = SliderDefaults.colors(
-                thumbColor = Accent,
-                activeTrackColor = Accent,
-                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-            ),
             modifier = Modifier.weight(1f).height(36.dp),
         )
         Text(
@@ -226,6 +229,72 @@ private fun SeekBar(
         )
     }
 }
+
+/**
+ * The seek bar's track: played part in red, what the prefetch proxy has
+ * downloaded in light grey (exact ranges, like the Windows app), the rest
+ * dim. Tap or drag anywhere on it.
+ */
+@Composable
+private fun SeekTrack(
+    fraction: Float,
+    cached: List<ClosedFloatingPointRange<Float>>,
+    dragging: Boolean,
+    enabled: Boolean,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val drag by rememberUpdatedState(onDrag)
+    val dragEnd by rememberUpdatedState(onDragEnd)
+    Canvas(
+        modifier.pointerInput(enabled) {
+            if (!enabled) return@pointerInput
+            val pad = THUMB_DRAG_RADIUS.toPx()
+            fun fractionAt(x: Float) = ((x - pad) / (size.width - 2 * pad).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                drag(fractionAt(down.position.x))
+                do {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.pressed) {
+                        drag(fractionAt(change.position.x))
+                        change.consume()
+                    }
+                } while (change.pressed)
+                dragEnd()
+            }
+        },
+    ) {
+        val pad = THUMB_DRAG_RADIUS.toPx()
+        val width = size.width - 2 * pad
+        val centerY = size.height / 2
+        val height = (if (dragging) 6.dp else 4.dp).toPx()
+        fun bar(from: Float, to: Float, color: Color) {
+            if (to <= from) return
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(pad + from * width, centerY - height / 2),
+                size = Size((to - from) * width, height),
+                cornerRadius = CornerRadius(height / 2),
+            )
+        }
+        bar(0f, 1f, Color.White.copy(alpha = 0.25f))
+        cached.forEach { bar(it.start.coerceIn(0f, 1f), it.endInclusive.coerceIn(0f, 1f), Color.White.copy(alpha = 0.55f)) }
+        bar(0f, fraction, Accent)
+        if (enabled) {
+            drawCircle(
+                Accent,
+                radius = (if (dragging) THUMB_DRAG_RADIUS else 7.dp).toPx(),
+                center = Offset(pad + fraction * width, centerY),
+            )
+        }
+    }
+}
+
+private val THUMB_DRAG_RADIUS = 9.dp
 
 @Composable
 private fun RoundButton(

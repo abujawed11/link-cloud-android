@@ -8,6 +8,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import com.linkcloud.player.core.log.AppLog
 import com.linkcloud.player.player.PlayerEngine
+import com.linkcloud.player.player.stream.StreamCacheFactory
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -17,6 +18,7 @@ class LinkCloudApp : Application(), SingletonImageLoader.Factory {
 
     @Inject lateinit var playerEngine: PlayerEngine
     @Inject lateinit var okHttp: OkHttpClient
+    @Inject lateinit var streamCache: StreamCacheFactory
 
     override fun onCreate() {
         super.onCreate()
@@ -25,6 +27,8 @@ class LinkCloudApp : Application(), SingletonImageLoader.Factory {
         // Loading LibVLC's plugins takes a moment: start it now, off the main
         // thread, so it is ready by the time the user presses Play.
         playerEngine.warmup()
+        // Chunk folders left by a session that was killed mid-playback.
+        streamCache.cleanupStale()
     }
 
     /**
