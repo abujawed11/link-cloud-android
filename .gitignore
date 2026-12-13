@@ -1,0 +1,61 @@
+# ───────── Build output (any module) ─────────
+build/
+/captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# ───────── Gradle / Kotlin caches ─────────
+.gradle/
+.kotlin/
+# (keep gradle/wrapper/gradle-wrapper.jar and gradle/libs.versions.toml: they ARE committed)
+
+# ───────── Machine-specific ─────────
+# SDK path on this PC
+local.properties
+
+# ───────── Signing keys and secrets: never commit ─────────
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+google-services.json
+*.pem
+*.p12
+.env
+.env.*
+
+# ───────── Android Studio / IntelliJ ─────────
+*.iml
+.idea/*
+# Shared project settings that are useful to keep
+!.idea/codeStyles/
+!.idea/inspectionProfiles/
+!.idea/runConfigurations/
+!.idea/dictionaries/
+
+# ───────── Logs, profiling, misc ─────────
+*.log
+*.hprof
+*.trace
+captures/
+.navigation/
+lint/intermediates/
+lint/generated/
+lint/outputs/
+lint/tmp/
+freeline/
+freeline_project_description.json
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+
+# ───────── OS files ─────────
+.DS_Store
+Thumbs.db
+desktop.ini
