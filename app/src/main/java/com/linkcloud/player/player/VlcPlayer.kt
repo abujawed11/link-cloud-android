@@ -50,6 +50,9 @@ data class VlcState(
     val subtitleTrack: Int = -1,
     /** Codec / resolution lines (what the phone is actually decoding). */
     val info: List<String> = emptyList(),
+    /** Display size of the picture (pixel aspect applied), 0 until known: the picture-in-picture shape. */
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
 )
 
 sealed interface VlcEvent {
@@ -126,7 +129,14 @@ class VlcPlayer(private val libVlc: LibVLC) {
         }
         player.media = media
         media.release() // the player holds its own reference
-        _state.value = VlcState(opening = true, timeMs = startMs, lengthMs = _state.value.lengthMs)
+        val old = _state.value // a reopen keeps the length and picture size until LibVLC reports them again
+        _state.value = VlcState(
+            opening = true,
+            timeMs = startMs,
+            lengthMs = old.lengthMs,
+            videoWidth = old.videoWidth,
+            videoHeight = old.videoHeight,
+        )
         player.play()
     }
 
@@ -254,7 +264,9 @@ class VlcPlayer(private val libVlc: LibVLC) {
     private fun refreshInfo() {
         val media = player.media ?: return // retained by getMedia(): must be released
         try {
-            val lines = (0 until media.trackCount).mapNotNull { media.getTrack(it) }.mapNotNull { t ->
+            val tracks = (0 until media.trackCount).mapNotNull { media.getTrack(it) }
+            val video = tracks.filterIsInstance<IMedia.VideoTrack>().firstOrNull { it.width > 0 && it.height > 0 }
+            val lines = tracks.mapNotNull { t ->
                 val lang = t.language?.let { " [$it]" }.orEmpty()
                 when (t) {
                     is IMedia.VideoTrack -> {
@@ -266,7 +278,9 @@ class VlcPlayer(private val libVlc: LibVLC) {
                     else -> null
                 }
             }
-            _state.update { it.copy(info = lines) }
+            // Anamorphic video: stretch the width by the sample aspect ratio.
+            val width = video?.let { v -> if (v.sarNum > 0 && v.sarDen > 0) v.width * v.sarNum / v.sarDen else v.width } ?: 0
+            _state.update { it.copy(info = lines, videoWidth = width, videoHeight = video?.height ?: 0) }
         } catch (e: Exception) {
             AppLog.write("app.log", "track info failed: $e")
         } finally {

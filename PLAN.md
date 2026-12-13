@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phases 0–1 done** · Phases 2–3 code done, checking on the phone · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phases 0–3 done** · Phase 4 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -11,13 +11,13 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 |---|---|---|
 | 0 — Setup and spike | ✅ Done | 6 / 6 |
 | 1 — Login and library | ✅ Done | 3 / 3 |
-| 2 — Player core | 🟡 In progress | 0 / 5 |
-| 3 — Prefetch buffer | 🟡 In progress | 0 / 4 |
-| 4 — Background, PiP, media session | ⬜ Not started | 0 / 3 |
+| 2 — Player core | ✅ Done | 5 / 5 |
+| 3 — Prefetch buffer | ✅ Done | 4 / 4 |
+| 4 — Background, PiP, media session | 🟡 In progress | 0 / 3 |
 | 5 — Library actions and live updates | ⬜ Not started | 0 / 5 |
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
-| **Overall** | | **9 / 33 (~27 %)** |
+| **Overall** | | **18 / 33 (~55 %)** |
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,
@@ -76,7 +76,7 @@ Paths like `Services/StreamCacheProxy.cs` below are files of the Windows app
 | Navigation | Navigation Compose (type-safe routes) | Standard. |
 | DI | **Hilt** | One shared `ApiClient`, `LibraryRepository`, `ProgressSync`, `PlayerEngine`, etc. |
 | Player engine | **LibVLC for Android** (`org.videolan.android:libvlc-all`, latest **3.x stable**; avoid 4.0 EAP builds) | Same engine as Windows; plays everything. |
-| Media session / notification | **androidx.media3-session** with a small `SimpleBasePlayer` adapter around LibVLC | Lock screen, notification, Bluetooth/headset buttons, Android Auto-style controllers, all for free. |
+| Media session / notification | Platform `MediaSession` (Phase 4; Media3 only if background playback is ever added) | Bluetooth/headset buttons and metadata. No notification / lock-screen controls: leaving the app pauses. |
 | HTTP | **OkHttp** (+ Retrofit with kotlinx-serialization converter for the JSON API) | HTTP/2, connection reuse, interceptors for auth. |
 | SSE | `okhttp-sse` | Live events (`/api/jobs/events`). |
 | JSON | kotlinx.serialization | Fast, no reflection. |
@@ -231,6 +231,8 @@ Same set as Windows, adapted for touch:
 - Never do disk or network work on the main thread (Windows UI freezes in `Dispose`).
 
 ### 5.7 Background, PiP, media session
+> **As built (Phase 4):** no `PlaybackService` / notification, because leaving the app pauses; a platform `MediaSession` owned by the player screen instead. See "Notes from Phase 4" in section 12. The text below is the original plan, kept for when background playback is wanted.
+
 - `PlaybackService` = Media3 `MediaSessionService` with `foregroundServiceType="mediaPlayback"`. It **owns** the `VlcPlayer`, so playback survives the screen being rotated or the activity going away.
 - `VlcSessionPlayer extends SimpleBasePlayer` (a Media3 player wrapping `VlcPlayer`): maps play/pause/seek/position/duration/metadata (title + thumbnail) to LibVLC. That gives the media notification, lock screen controls, and headset/Bluetooth buttons.
 - **Picture-in-Picture**: `setAutoEnterEnabled(true)` (API 31+) or enter on `onUserLeaveHint`; aspect ratio from the video size; PiP actions: play/pause, ±10 s.
@@ -438,11 +440,11 @@ Notes from Phase 1:
 - The `ui/spike/` player is still the Phase 0 one, opened from the new library.
 
 ### Phase 2 — Player core (6–8 days)
-- [ ] `PlayerEngine` warm-up, `VlcPlayer`, player screen with controls overlay, gestures, auto-hide, immersive, orientation. *(Code done 2026-12-13; to check on the phone.)*
-- [ ] Audio/subtitle pickers, external subtitles, speed, aspect/zoom, subtitle/audio delay. *(Code done.)*
-- [ ] Resume prompt, `:start-time`, reconnect logic, error screen with Retry. *(Code done.)*
-- [ ] `ProgressSync` with Room queue + WorkManager flush. *(Code done; merge rules unit-tested in `StateRulesTest`.)*
-- [ ] Long-pause resume fix (5.6). *(Code done.)*
+- [x] `PlayerEngine` warm-up, `VlcPlayer`, player screen with controls overlay, gestures, auto-hide, immersive, orientation.
+- [x] Audio/subtitle pickers, external subtitles, speed, aspect/zoom, subtitle/audio delay.
+- [x] Resume prompt, `:start-time`, reconnect logic, error screen with Retry.
+- [x] `ProgressSync` with Room queue + WorkManager flush.
+- [x] Long-pause resume fix (5.6).
 
 **Done when:** watch 10 minutes on the phone, open the Windows app, and it resumes at the same spot (and the other way round). No audio gap after a 5-minute pause with Bluetooth headphones.
 
@@ -456,10 +458,10 @@ Notes from Phase 2:
 - Long pause: resuming after more than 30 s paused, or after the audio output changed while paused (headphones / Bluetooth connected or removed), seeks to the current position first. Logged in `app.log` ("resume after … pause").
 
 ### Phase 3 — Prefetch buffer (6–9 days)
-- [ ] `StreamCacheProxy` port (section 6) + tests. *(Code done 2026-12-13; to check on the phone.)*
-- [ ] Seek bar cached ranges + time anchors; buffering speed indicator. *(Code done.)*
-- [ ] Stall hold; fallback to direct streaming; metered-network rules; stale cache cleanup at start. *(Code done.)*
-- [ ] `stream.log` in the same format as Windows. *(Code done.)*
+- [x] `StreamCacheProxy` port (section 6) + tests.
+- [x] Seek bar cached ranges + time anchors; buffering speed indicator.
+- [x] Stall hold; fallback to direct streaming; metered-network rules; stale cache cleanup at start.
+- [x] `stream.log` in the same format as Windows.
 
 **Done when:** `stream.log` from a 1-hour session looks "healthy" as defined in `stream-cache-and-playback-fixes.md` §4; turning Wi-Fi off for 30 s mid-video gives a clean hold and resume with no smeared picture; seeking into a buffered range is instant.
 
@@ -472,11 +474,17 @@ Notes from Phase 3:
 - Tests: `LocalHttpTest`, `TimeAnchorsTest` (unit tests); `StreamCacheProxyTest` is an **instrumented** test (`./gradlew connectedDebugAndroidTest`, on the phone or emulator), against a small local test server (`TestOrigin`) instead of MockWebServer: OkHttp's Android build can't run cleartext HTTP in plain JVM tests. Covers all of 6.7.
 
 ### Phase 4 — Background, PiP, media session (3–5 days)
-- [ ] `PlaybackService` (Media3 `MediaSessionService`) owning the player; `VlcSessionPlayer` adapter.
-- [ ] Notification + lock screen controls with title and thumbnail; headset/Bluetooth buttons.
-- [ ] PiP (auto-enter, actions), audio focus, becoming-noisy pause, pause when leaving the app.
+- [ ] ~~`PlaybackService` (Media3 `MediaSessionService`) owning the player; `VlcSessionPlayer` adapter.~~ Replaced (see notes): a platform `MediaSession` owned by the player screen. *(Code done 2026-12-13; to check on the phone.)*
+- [ ] ~~Notification + lock screen controls~~ (not wanted: leaving the app pauses); title and thumbnail in the media session; headset/Bluetooth buttons. *(Code done.)*
+- [ ] PiP (auto-enter, actions), audio focus, becoming-noisy pause, pause when leaving the app. *(Code done.)*
 
 **Done when:** rotate, enter PiP, lock the screen, take a phone call and unplug headphones mid-video: playback behaves correctly every time and progress is never lost.
+
+Notes from Phase 4:
+- **No foreground service, no notification (deviation from 5.7, on purpose).** Leaving the app pauses (decided 2026-12-13), so a service that keeps the player alive in the background has nothing to do, and a lock-screen / notification "Play" button would start exactly the background audio that was ruled out. The player stays in `PlayerViewModel` (rotation already keeps it: `configChanges`). If background audio is ever wanted, that's when `PlaybackService` + a Media3 `SimpleBasePlayer` adapter come back.
+- `player/MediaIntegration.kt` (while the player screen is open): platform `android.media.session.MediaSession` (no Media3 dependency) for headset / Bluetooth buttons (play/pause; next/previous = ±10 s) and title + duration + library thumbnail on car / Bluetooth displays; audio focus (`AudioFocusRequest`, movie attributes): a permanent loss (another app plays) pauses, a short one (a call) pauses and resumes after, ducking is left to Android; `ACTION_AUDIO_BECOMING_NOISY` (headphones unplugged / Bluetooth off) pauses at once. Logged in `app.log`.
+- Picture-in-picture (`ui/player/PictureInPicture.kt`): Home while a video plays → PiP (Android 12+ auto-enter, 8–11 via `MainActivity.onUserLeave`); only while playing - paused, Home just leaves. Window shape from the video size (`VlcState.videoWidth/Height`, pixel aspect applied); buttons −10 s, play/pause, +10 s. In PiP the screen shows only the video and the spinner. Closing the PiP window stops the activity, which pauses (progress saved as on any pause). Leaving the player screen turns auto-enter off, so Home on the library never shrinks the app.
+- A pause during a stall hold (button, headset, focus loss, unplugged headphones, leaving the app) is an ordinary user pause; the next play still resyncs.
 
 ### Phase 5 — Library actions and live updates (4–6 days)
 - [ ] Long-press menu, multi-select, details sheet, rename, trash + Undo, Trash screen.

@@ -17,8 +17,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LinkCloudPlayer">
         <!--
-          configChanges: rotating the phone (or resizing in split screen) must
-          not recreate the activity, or the video would restart.
+          configChanges: rotating the phone (or resizing in split screen or
+          picture-in-picture) must not recreate the activity, or the video
+          would restart.
         -->
         <activity
             android:name=".MainActivity"
@@ -26,6 +27,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.LinkCloudPlayer"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

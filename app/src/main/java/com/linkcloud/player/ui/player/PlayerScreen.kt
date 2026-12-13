@@ -141,7 +141,22 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
     }
 
     PlayerWindowEffect(activity, landscape = landscape, keepScreenOn = ui.playingOrHeld)
-    // Leaving the app pauses (decided 2026-12-13; PiP comes with Phase 4).
+    val inPip = rememberPictureInPicture(ui.vlc.playing, ui.vlc.videoWidth, ui.vlc.videoHeight) { control ->
+        when (control) {
+            PipControl.Rewind -> vm.skip(-SKIP_SECONDS * 1000L)
+            PipControl.PlayPause -> vm.togglePlay()
+            PipControl.Forward -> vm.skip(SKIP_SECONDS * 1000L)
+        }
+    }
+    // The small window shows only the video.
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            sheet = PlayerSheet.None
+            controlsVisible = false
+        }
+    }
+    // Leaving the app pauses (decided 2026-12-13), unless it went into
+    // picture-in-picture: that only pauses the activity, it doesn't stop it.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.pause() }
 
     BackHandler(enabled = locked || sheet != PlayerSheet.None) {
@@ -193,157 +208,159 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        // ───────── Gesture layer ─────────
-        val edgePx = with(density) { 48.dp.toPx() } // leave the system's edge swipes alone
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(locked) {
-                    detectTapGestures(
-                        onTap = { offset ->
-                            touchCount++
-                            val right = offset.x > size.width / 2
-                            val inStreak = streakSide != 0 && System.currentTimeMillis() - streakAt < STREAK_MS
-                            when {
-                                locked -> lockHintVisible = !lockHintVisible
-                                inStreak && (streakSide == 1) == right -> doubleTapSkip(right)
-                                else -> controlsVisible = !controlsVisible
-                            }
-                        },
-                        onDoubleTap = { offset ->
-                            touchCount++
-                            if (locked) {
-                                lockHintVisible = true
-                            } else {
-                                // The middle third toggles play/pause, the sides skip.
-                                val third = size.width / 3
-                                when {
-                                    offset.x < third -> doubleTapSkip(right = false)
-                                    offset.x > size.width - third -> doubleTapSkip(right = true)
-                                    else -> vm.togglePlay()
-                                }
-                            }
-                        },
-                        onLongPress = {
-                            if (!locked && ui.vlc.playing) vm.setHoldingFast(true)
-                        },
-                        onPress = {
-                            tryAwaitRelease()
-                            vm.setHoldingFast(false)
-                        },
-                    )
-                }
-                .pointerInput(locked) {
-                    if (locked) return@pointerInput
-                    var start = Offset.Zero
-                    var total = Offset.Zero
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            start = offset
-                            total = Offset.Zero
-                            dragMode = DragMode.None
-                        },
-                        onDragEnd = {
-                            if (dragMode == DragMode.Seek) vm.seekTo(scrubTarget)
-                            dragMode = DragMode.None
-                        },
-                        onDragCancel = { dragMode = DragMode.None },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            total += amount
-                            if (dragMode == DragMode.None) {
-                                if (start.y < edgePx || start.y > size.height - edgePx) return@detectDragGestures
-                                dragMode = when {
-                                    abs(total.x) > abs(total.y) -> {
-                                        scrubStart = vm.currentTimeMs()
-                                        scrubTarget = scrubStart
-                                        DragMode.Seek
-                                    }
-                                    start.x > size.width / 2 -> {
-                                        dragLevel = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
-                                            audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                        DragMode.Volume
-                                    }
-                                    else -> {
-                                        dragLevel = currentBrightness(activity)
-                                        DragMode.Brightness
-                                    }
-                                }
-                            }
-                            when (dragMode) {
-                                DragMode.Seek -> {
-                                    // A full screen width = 2 minutes.
-                                    val delta = (total.x / size.width * SCRUB_FULL_WIDTH_MS).toLong()
-                                    val length = ui.vlc.lengthMs
-                                    scrubTarget = (scrubStart + delta).coerceIn(0, if (length > 0) length else Long.MAX_VALUE)
-                                }
-                                DragMode.Volume -> {
-                                    dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0f, 1f)
-                                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, (dragLevel * max).roundToInt(), 0)
-                                }
-                                DragMode.Brightness -> {
-                                    dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0.01f, 1f)
-                                    setBrightness(activity, dragLevel)
-                                }
-                                DragMode.None -> Unit
-                            }
-                        },
-                    )
-                }
-                // Innermost, so it sees two-finger moves first and consumes them.
-                .pointerInput(locked) {
-                    if (locked) return@pointerInput
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        var zoom = 1f
-                        var done = false
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) {
-                                zoom *= event.calculateZoom()
-                                if (!done && (zoom > 1.15f || zoom < 0.87f)) {
-                                    done = true
-                                    val next = if (zoom > 1f) VideoScale.Crop else VideoScale.Fit
-                                    vm.setScale(next)
-                                    scope.launch { snackbar.showSnackbar(next.label) }
-                                }
-                                event.changes.forEach { it.consume() }
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
-                },
-        )
-
-        // ───────── Feedback overlays ─────────
-        DoubleTapFeedback(streakSide, streakSeconds)
-
-        when (dragMode) {
-            DragMode.Seek -> CenterBadge {
-                val delta = scrubTarget - scrubStart
-                Text(formatTime(scrubTarget), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    (if (delta >= 0) "+" else "−") + formatTime(abs(delta)),
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 15.sp,
-                )
-            }
-            DragMode.Volume -> LevelBadge(Icons.AutoMirrored.Filled.VolumeUp, "Volume", dragLevel)
-            DragMode.Brightness -> LevelBadge(Icons.Default.Brightness6, "Brightness", dragLevel)
-            DragMode.None -> Unit
-        }
-
-        if (ui.settings.holdingFast) {
-            Row(
+        if (!inPip) {
+            // ───────── Gesture layer ─────────
+            val edgePx = with(density) { 48.dp.toPx() } // leave the system's edge swipes alone
+            Box(
                 Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 24.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("2×", color = Color.White, fontWeight = FontWeight.Bold)
-                Icon(Icons.Default.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    .fillMaxSize()
+                    .pointerInput(locked) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                touchCount++
+                                val right = offset.x > size.width / 2
+                                val inStreak = streakSide != 0 && System.currentTimeMillis() - streakAt < STREAK_MS
+                                when {
+                                    locked -> lockHintVisible = !lockHintVisible
+                                    inStreak && (streakSide == 1) == right -> doubleTapSkip(right)
+                                    else -> controlsVisible = !controlsVisible
+                                }
+                            },
+                            onDoubleTap = { offset ->
+                                touchCount++
+                                if (locked) {
+                                    lockHintVisible = true
+                                } else {
+                                    // The middle third toggles play/pause, the sides skip.
+                                    val third = size.width / 3
+                                    when {
+                                        offset.x < third -> doubleTapSkip(right = false)
+                                        offset.x > size.width - third -> doubleTapSkip(right = true)
+                                        else -> vm.togglePlay()
+                                    }
+                                }
+                            },
+                            onLongPress = {
+                                if (!locked && ui.vlc.playing) vm.setHoldingFast(true)
+                            },
+                            onPress = {
+                                tryAwaitRelease()
+                                vm.setHoldingFast(false)
+                            },
+                        )
+                    }
+                    .pointerInput(locked) {
+                        if (locked) return@pointerInput
+                        var start = Offset.Zero
+                        var total = Offset.Zero
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                start = offset
+                                total = Offset.Zero
+                                dragMode = DragMode.None
+                            },
+                            onDragEnd = {
+                                if (dragMode == DragMode.Seek) vm.seekTo(scrubTarget)
+                                dragMode = DragMode.None
+                            },
+                            onDragCancel = { dragMode = DragMode.None },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                total += amount
+                                if (dragMode == DragMode.None) {
+                                    if (start.y < edgePx || start.y > size.height - edgePx) return@detectDragGestures
+                                    dragMode = when {
+                                        abs(total.x) > abs(total.y) -> {
+                                            scrubStart = vm.currentTimeMs()
+                                            scrubTarget = scrubStart
+                                            DragMode.Seek
+                                        }
+                                        start.x > size.width / 2 -> {
+                                            dragLevel = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
+                                                audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                            DragMode.Volume
+                                        }
+                                        else -> {
+                                            dragLevel = currentBrightness(activity)
+                                            DragMode.Brightness
+                                        }
+                                    }
+                                }
+                                when (dragMode) {
+                                    DragMode.Seek -> {
+                                        // A full screen width = 2 minutes.
+                                        val delta = (total.x / size.width * SCRUB_FULL_WIDTH_MS).toLong()
+                                        val length = ui.vlc.lengthMs
+                                        scrubTarget = (scrubStart + delta).coerceIn(0, if (length > 0) length else Long.MAX_VALUE)
+                                    }
+                                    DragMode.Volume -> {
+                                        dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0f, 1f)
+                                        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (dragLevel * max).roundToInt(), 0)
+                                    }
+                                    DragMode.Brightness -> {
+                                        dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0.01f, 1f)
+                                        setBrightness(activity, dragLevel)
+                                    }
+                                    DragMode.None -> Unit
+                                }
+                            },
+                        )
+                    }
+                    // Innermost, so it sees two-finger moves first and consumes them.
+                    .pointerInput(locked) {
+                        if (locked) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var zoom = 1f
+                            var done = false
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } >= 2) {
+                                    zoom *= event.calculateZoom()
+                                    if (!done && (zoom > 1.15f || zoom < 0.87f)) {
+                                        done = true
+                                        val next = if (zoom > 1f) VideoScale.Crop else VideoScale.Fit
+                                        vm.setScale(next)
+                                        scope.launch { snackbar.showSnackbar(next.label) }
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    },
+            )
+
+            // ───────── Feedback overlays ─────────
+            DoubleTapFeedback(streakSide, streakSeconds)
+
+            when (dragMode) {
+                DragMode.Seek -> CenterBadge {
+                    val delta = scrubTarget - scrubStart
+                    Text(formatTime(scrubTarget), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        (if (delta >= 0) "+" else "−") + formatTime(abs(delta)),
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 15.sp,
+                    )
+                }
+                DragMode.Volume -> LevelBadge(Icons.AutoMirrored.Filled.VolumeUp, "Volume", dragLevel)
+                DragMode.Brightness -> LevelBadge(Icons.Default.Brightness6, "Brightness", dragLevel)
+                DragMode.None -> Unit
+            }
+
+            if (ui.settings.holdingFast) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 24.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("2×", color = Color.White, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.FastForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                }
             }
         }
 
@@ -355,70 +372,72 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                     ui.loading -> "Loading…"
                     else -> ui.stream.netText ?: "Buffering… ${ui.buffering?.toInt() ?: 0}%"
                 }
-                Text(text, color = Color.White, modifier = Modifier.padding(top = 12.dp))
+                if (!inPip) Text(text, color = Color.White, modifier = Modifier.padding(top = 12.dp))
             }
         }
 
-        if (showInfo && ui.vlc.info.isNotEmpty()) {
-            Column(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(start = 16.dp, top = 72.dp)
-                    .background(Color(0xAA000000), RoundedCornerShape(8.dp))
-                    .padding(12.dp),
-            ) {
-                (ui.vlc.info + "Decoding: ${if (ui.settings.hardware) "hardware (if supported)" else "software"}").forEach {
-                    Text(it, color = Color.White, fontSize = 12.sp)
+        if (!inPip) {
+            if (showInfo && ui.vlc.info.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(start = 16.dp, top = 72.dp)
+                        .background(Color(0xAA000000), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                ) {
+                    (ui.vlc.info + "Decoding: ${if (ui.settings.hardware) "hardware (if supported)" else "software"}").forEach {
+                        Text(it, color = Color.White, fontSize = 12.sp)
+                    }
                 }
             }
-        }
 
-        // ───────── Controls ─────────
-        AnimatedVisibility(
-            visible = !locked && ui.error == null && (controlsVisible || !ui.playingOrHeld),
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            PlayerControls(
-                ui = ui,
-                showRemaining = showRemaining,
-                onBack = onBack,
-                onTogglePlay = { vm.togglePlay(); touchCount++ },
-                onSkip = { vm.skip(it); touchCount++ },
-                onSeek = { vm.seekTo(it); touchCount++ },
-                onScrubbing = { touchCount++ },
-                onToggleRemaining = { showRemaining = !showRemaining; touchCount++ },
-                onRotate = { landscape = !landscape; touchCount++ },
-                onLock = {
-                    locked = true
-                    lockHintVisible = true
-                    controlsVisible = false
-                },
-                onOpenSheet = { sheet = it },
-            )
-        }
-
-        // Locked: only an unlock button, shown on tap.
-        AnimatedVisibility(
-            visible = locked && lockHintVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterStart).windowInsetsPadding(WindowInsets.displayCutout),
-        ) {
-            Button(
-                onClick = {
-                    locked = false
-                    lockHintVisible = false
-                    controlsVisible = true
-                    touchCount++
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.7f), contentColor = Color.White),
-                modifier = Modifier.padding(start = 24.dp),
+            // ───────── Controls ─────────
+            AnimatedVisibility(
+                visible = !locked && ui.error == null && (controlsVisible || !ui.playingOrHeld),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("  Tap to unlock")
+                PlayerControls(
+                    ui = ui,
+                    showRemaining = showRemaining,
+                    onBack = onBack,
+                    onTogglePlay = { vm.togglePlay(); touchCount++ },
+                    onSkip = { vm.skip(it); touchCount++ },
+                    onSeek = { vm.seekTo(it); touchCount++ },
+                    onScrubbing = { touchCount++ },
+                    onToggleRemaining = { showRemaining = !showRemaining; touchCount++ },
+                    onRotate = { landscape = !landscape; touchCount++ },
+                    onLock = {
+                        locked = true
+                        lockHintVisible = true
+                        controlsVisible = false
+                    },
+                    onOpenSheet = { sheet = it },
+                )
+            }
+
+            // Locked: only an unlock button, shown on tap.
+            AnimatedVisibility(
+                visible = locked && lockHintVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.CenterStart).windowInsetsPadding(WindowInsets.displayCutout),
+            ) {
+                Button(
+                    onClick = {
+                        locked = false
+                        lockHintVisible = false
+                        controlsVisible = true
+                        touchCount++
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.7f), contentColor = Color.White),
+                    modifier = Modifier.padding(start = 24.dp),
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Tap to unlock")
+                }
             }
         }
 
@@ -432,11 +451,11 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             )
         }
 
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+        if (!inPip) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
     }
 
     PlayerSheets(
-        sheet = sheet,
+        sheet = if (inPip) PlayerSheet.None else sheet,
         ui = ui,
         showInfo = showInfo,
         onDismiss = { sheet = PlayerSheet.None },

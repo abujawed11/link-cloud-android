@@ -16,6 +16,17 @@ import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    /**
+     * Set by the player screen while a video plays: enters picture-in-picture
+     * when the user leaves with Home (Android 8-11; 12+ does it by itself).
+     */
+    var onUserLeave: (() -> Unit)? = null
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        onUserLeave?.invoke()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Always light status-bar icons: the app is always dark, even when the

@@ -13,10 +13,16 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.linkcloud.player.core.log.AppLog
 import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.auth.AuthRepository
+import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.progress.ProgressSync
+import com.linkcloud.player.player.MediaIntegration
 import com.linkcloud.player.player.PlayerEngine
 import com.linkcloud.player.player.VideoScale
 import com.linkcloud.player.player.VlcEvent
@@ -101,6 +107,7 @@ class PlayerViewModel @Inject constructor(
     private val auth: AuthRepository,
     private val sync: ProgressSync,
     private val streamCache: StreamCacheFactory,
+    private val library: LibraryRepository,
 ) : ViewModel() {
 
     private val route: PlayerRoute = savedStateHandle.toRoute()
@@ -180,6 +187,14 @@ class PlayerViewModel @Inject constructor(
     private var pendingSeekMs: Long? = null // target of the last seek, until playback gets there
     private var pendingSeekAt = 0L
 
+    // ── Headset buttons, audio focus, unplugged headphones (PLAN.md 5.7) ──
+    private var media: MediaIntegration? = null
+    private var resumeOnFocusGain = false   // paused by a short interruption (a call): resume after it
+    private var publishedPlaying: Boolean? = null
+    private var publishedRate = 1f
+    private var publishedLength = -1L
+    private var artwork: android.graphics.Bitmap? = null
+
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val audioDevices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = routeChanged()
@@ -188,6 +203,8 @@ class PlayerViewModel @Inject constructor(
 
     init {
         audioManager.registerAudioDeviceCallback(audioDevices, Handler(Looper.getMainLooper()))
+        media = MediaIntegration(context, mediaListener())
+        loadArtwork()
         viewModelScope.launch {
             try {
                 val vlc = engine.get()
@@ -336,6 +353,7 @@ class PlayerViewModel @Inject constructor(
                 if (abs(reported - target) < 2_000 || SystemClock.elapsedRealtime() - pendingSeekAt > 4_000) pendingSeekMs = null
             }
         }
+        publishPlayback(v)
         if (v.timeMs > 0) {
             lastTimeMs = v.timeMs
             // Playing fine for a while since the last reconnect: reset the budget.
@@ -346,6 +364,11 @@ class PlayerViewModel @Inject constructor(
     private fun onVlcEvent(event: VlcEvent) {
         when (event) {
             VlcEvent.Playing -> {
+                // A call going on (focus refused): don't play over it.
+                if (media?.requestFocus() == false) {
+                    pause()
+                    return
+                }
                 pausedAt = null
                 audioRouteChanged = false
                 status.update { it.copy(reconnecting = false, error = null) }
@@ -452,21 +475,12 @@ class PlayerViewModel @Inject constructor(
 
     fun togglePlay() {
         val p = player ?: return
-        if (stallHold) {
-            // Pressed while held for the network: becomes an ordinary pause by
-            // the user (no auto-resume). The next play still resyncs.
-            stallHold = false
-            pausedAt = SystemClock.elapsedRealtime()
-            p.pause()
-            stream.update { it.copy(holding = false) }
-            saveProgress(force = true)
-            return
-        }
-        if (p.isPlaying) pause() else play()
+        if (stallHold || p.isPlaying) pause() else play()
     }
 
     fun play() {
         val p = player ?: return
+        resumeOnFocusGain = false
         if (vlcState.value.ended) {
             open(0)
             return
@@ -497,7 +511,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun pause() {
-        player?.pause()
+        val p = player ?: return
+        resumeOnFocusGain = false
+        if (stallHold) {
+            // Paused while held for the network: becomes an ordinary pause by
+            // the user (no auto-resume). The next play still resyncs.
+            stallHold = false
+            pausedAt = SystemClock.elapsedRealtime()
+            stream.update { it.copy(holding = false) }
+            saveProgress(force = true)
+            publishPlayback(vlcState.value)
+        }
+        p.pause()
     }
 
     fun seekTo(ms: Long) {
@@ -520,6 +545,71 @@ class PlayerViewModel @Inject constructor(
         pendingSeekAt = SystemClock.elapsedRealtime()
         proxy?.let { anchors.expect(target, it.newestRequest.id, p.timeMs) }
         p.seekTo(target)
+        publishedPlaying = null // the session's position jumped: report it again
+    }
+
+    // ───────────────────────── Media session / audio focus ─────────────────────────
+
+    private fun mediaListener() = object : MediaIntegration.Listener {
+        override fun onPlayRequested() = play()
+        override fun onPauseRequested() = pause()
+        override fun onSeekRequested(ms: Long) = seekTo(ms)
+        override fun onSkipRequested(deltaMs: Long) = skip(deltaMs)
+
+        override fun onFocusLost(transient: Boolean) {
+            val p = player ?: return
+            if (!p.isPlaying && !stallHold) return
+            AppLog.write("app.log", "audio focus lost${if (transient) " for a moment" else ""}: pausing")
+            pause()
+            resumeOnFocusGain = transient
+        }
+
+        override fun onFocusRegained() {
+            if (!resumeOnFocusGain) return
+            resumeOnFocusGain = false
+            AppLog.write("app.log", "audio focus back: resuming")
+            play()
+        }
+
+        override fun onBecomingNoisy() {
+            val p = player ?: return
+            if (!p.isPlaying && !stallHold) return
+            AppLog.write("app.log", "headphones disconnected: pausing")
+            pause()
+        }
+    }
+
+    /** Tells the media session (headset buttons, car / Bluetooth displays) what's playing. */
+    private fun publishPlayback(v: VlcState) {
+        val m = media ?: return
+        val playing = v.playing || stallHold
+        val rate = player?.rate ?: 1f
+        if (playing != publishedPlaying || rate != publishedRate) {
+            publishedPlaying = playing
+            publishedRate = rate
+            m.setPlayback(playing, v.timeMs, rate)
+        }
+        if (v.lengthMs > 0 && v.lengthMs != publishedLength) {
+            publishedLength = v.lengthMs
+            m.setMetadata(route.title, v.lengthMs, artwork)
+        }
+    }
+
+    /** The library thumbnail, for the media session. */
+    private fun loadArtwork() {
+        val url = library.find(route.fileId)?.thumbnailUrl ?: return
+        viewModelScope.launch {
+            try {
+                val request = ImageRequest.Builder(context).data(url).allowHardware(false).build()
+                val bitmap = SingletonImageLoader.get(context).execute(request).image?.toBitmap() ?: return@launch
+                artwork = bitmap
+                if (publishedLength > 0) media?.setMetadata(route.title, publishedLength, bitmap)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.write("app.log", "thumbnail for the media session failed: ${e.message}")
+            }
+        }
     }
 
     // ───────────────────────── Prefetch: seek-bar ranges, speed, stall hold ─────────────────────────
@@ -613,6 +703,7 @@ class PlayerViewModel @Inject constructor(
     fun setRate(rate: Float) {
         settings.update { it.copy(rate = rate) }
         player?.rate = effectiveRate(settings.value)
+        publishPlayback(vlcState.value)
     }
 
     /** Long-press: 2x while held. */
@@ -719,6 +810,8 @@ class PlayerViewModel @Inject constructor(
         player = null
         view = null
         dropProxy() // returns at once; the cache folder is deleted in the background
+        media?.close()
+        media = null
     }
 
     private companion object {
