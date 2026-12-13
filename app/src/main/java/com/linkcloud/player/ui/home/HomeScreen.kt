@@ -1,17 +1,25 @@
 package com.linkcloud.player.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -22,33 +30,35 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,20 +69,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.LibrarySort
+import com.linkcloud.player.ui.theme.Accent
+import com.linkcloud.player.ui.theme.Background
+import com.linkcloud.player.ui.theme.TextMuted
+import com.linkcloud.player.ui.theme.TextPrimary
+import com.linkcloud.player.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
+
+private val SidePadding = 16.dp
+private val TopBarHeight = 56.dp
+/** Continue Watching tiles shown before "Show all". */
+private const val CONTINUE_PREVIEW = 3
 
 /**
  * Home: hero, Continue Watching, My List, and the "My Library" grid, with
- * search, sort and pull to refresh (the Windows app's LibraryView).
+ * search, sort and pull to refresh (the Windows app's LibraryView, laid out
+ * for a phone). The hero runs under the status bar; the top bar floats over
+ * it and turns solid as the page scrolls.
  *
  * @param onPlay opens the player at a position (0 = from the start).
  */
@@ -81,9 +110,13 @@ import kotlinx.coroutines.launch
 fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel = hiltViewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var showAllContinue by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
+    val pullState = rememberPullToRefreshState()
+    val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LifecycleStartEffect(Unit) {
         vm.onScreenStarted()
@@ -102,64 +135,95 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
     }
     val playFromResume: (LibraryCard) -> Unit = { card -> play(card, if (card.isResumable) card.positionMs else 0L) }
 
-    Scaffold(
-        topBar = {
-            if (searchOpen) {
-                SearchBar(query = ui.query, onQueryChange = vm::setQuery, onClose = ::closeSearch)
-            } else {
-                TopAppBar(
-                    title = { Text("Link Cloud", fontWeight = FontWeight.Bold) },
-                    actions = {
-                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Search") }
-                        OverflowMenu(onRefresh = vm::refresh, onSignOut = vm::signOut)
-                    },
-                )
-            }
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { padding ->
+    val showHero = ui.hero != null && !searchOpen
+    // Solid top bar once the hero has scrolled away (or when there is no hero).
+    val density = LocalDensity.current
+    val scrolled by remember {
+        derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > with(density) { 120.dp.toPx() } }
+    }
+    val barAlpha by animateFloatAsState(if (!showHero || scrolled || searchOpen) 1f else 0f, label = "topBar")
+
+    Box(Modifier.fillMaxSize().background(Background)) {
         PullToRefreshBox(
             isRefreshing = ui.refreshing && ui.loaded,
             onRefresh = vm::refresh,
-            modifier = Modifier.padding(padding).fillMaxSize(),
+            state = pullState,
+            modifier = Modifier.fillMaxSize(),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = ui.refreshing && ui.loaded,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = statusBar + TopBarHeight),
+                )
+            },
         ) {
             when {
-                !ui.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                !ui.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
                 ui.totalCount == 0 && ui.error != null -> ErrorState(ui.error!!, onRetry = vm::refresh)
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 160.dp),
                     state = gridState,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                    contentPadding = PaddingValues(
+                        start = SidePadding,
+                        end = SidePadding,
+                        top = if (showHero) 0.dp else statusBar + TopBarHeight + 8.dp,
+                        bottom = navBar + 24.dp,
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (ui.offline) fullWidth("offline") { OfflineBanner(ui.error.orEmpty(), onRetry = vm::refresh) }
-                    ui.hero?.let { hero ->
+                    if (showHero) {
+                        val hero = ui.hero!!
                         fullWidth("hero") {
-                            HeroCard(
+                            Hero(
                                 hero,
                                 onPlay = { playFromResume(hero) },
                                 onStartOver = { play(hero, 0L) },
-                                modifier = Modifier.padding(bottom = 12.dp),
+                                topInset = statusBar,
+                                modifier = Modifier.fullBleed(SidePadding).padding(bottom = 20.dp),
                             )
                         }
                     }
+                    if (ui.offline) fullWidth("offline") { OfflineBanner(ui.error.orEmpty(), onRetry = vm::refresh) }
                     if (ui.continueWatching.isNotEmpty()) {
-                        fullWidth("continue") {
-                            CardRow(ui.continueWatching, "Continue Watching") { ContinueCard(it, onClick = { playFromResume(it) }) }
+                        // Stacked full-width tiles: easy to read and tap on a phone,
+                        // and clearly different from the library's video cards.
+                        val all = ui.continueWatching
+                        val shown = if (showAllContinue) all else all.take(CONTINUE_PREVIEW)
+                        fullWidth("continue-title") { SectionTitle("Continue Watching") }
+                        shown.forEach { card ->
+                            fullWidth("continue-${card.id}") {
+                                ContinueTile(card, onClick = { playFromResume(card) }, modifier = Modifier.fillMaxWidth())
+                            }
                         }
+                        if (all.size > CONTINUE_PREVIEW) {
+                            fullWidth("continue-more") {
+                                TextButton(onClick = { showAllContinue = !showAllContinue }) {
+                                    Text(
+                                        if (showAllContinue) "Show less" else "Show all (${all.size})",
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        fullWidth("continue-gap") { Spacer(Modifier.height(10.dp)) }
                     }
                     if (ui.favorites.isNotEmpty()) {
                         fullWidth("favorites") {
-                            CardRow(ui.favorites, "My List") {
-                                PosterCard(it, onClick = { playFromResume(it) }, modifier = Modifier.width(180.dp))
+                            Section("My List") {
+                                items(ui.favorites, key = { it.id }) {
+                                    VideoCard(it, onClick = { playFromResume(it) }, modifier = Modifier.width(200.dp))
+                                }
                             }
                         }
                     }
                     fullWidth("library-header") {
                         LibraryHeader(
                             title = if (ui.searching) "Results for \"${ui.query.trim()}\"" else "My Library",
+                            count = ui.grid.size,
                             sort = ui.sort,
                             onSort = vm::setSort,
                         )
@@ -169,18 +233,42 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                             Text(
                                 if (ui.searching) "No titles match your search."
                                 else "Your library is empty. Files you add on the server show up here.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = TextMuted,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                             )
                         }
                     }
-                    items(ui.grid, key = { it.id }) { card ->
-                        PosterCard(card, onClick = { playFromResume(card) })
-                    }
+                    items(ui.grid, key = { it.id }) { card -> VideoCard(card, onClick = { playFromResume(card) }) }
                 }
             }
         }
+
+        // Floating top bar.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(Background.copy(alpha = barAlpha))
+                .then(
+                    if (barAlpha < 1f) Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
+                    else Modifier,
+                )
+                .statusBarsPadding()
+                .height(TopBarHeight),
+        ) {
+            if (searchOpen) {
+                SearchField(query = ui.query, onQueryChange = vm::setQuery, onClose = ::closeSearch)
+            } else {
+                TopBar(
+                    email = vm.accountEmail,
+                    onSearch = { searchOpen = true },
+                    onRefresh = vm::refresh,
+                    onSignOut = vm::signOut,
+                )
+            }
+        }
+
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = navBar))
     }
 }
 
@@ -188,36 +276,136 @@ private fun LazyGridScope.fullWidth(key: String, content: @Composable () -> Unit
     item(key = key, span = { GridItemSpan(maxLineSpan) }) { content() }
 }
 
+/** Lets a grid item ignore the grid's side padding and run to the screen edges. */
+private fun Modifier.fullBleed(side: Dp): Modifier = layout { measurable, constraints ->
+    val extra = (side * 2).roundToPx()
+    val placeable = measurable.measure(
+        constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra),
+    )
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-side.roundToPx(), 0) }
+}
+
 @Composable
-private fun CardRow(cards: List<LibraryCard>, title: String, card: @Composable (LibraryCard) -> Unit) {
-    Column(Modifier.padding(bottom = 12.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+private fun SectionTitle(title: String, modifier: Modifier = Modifier) {
+    Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = modifier)
+}
+
+/** A titled row that scrolls sideways, edge to edge. */
+@Composable
+private fun Section(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Column(Modifier.fullBleed(SidePadding).padding(bottom = 18.dp)) {
+        SectionTitle(title, Modifier.padding(horizontal = SidePadding))
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            // Let the row scroll to the screen edges (it sits inside the grid's padding).
-            contentPadding = PaddingValues(top = 8.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(start = SidePadding, end = SidePadding, top = 10.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun TopBar(email: String?, onSearch: () -> Unit, onRefresh: () -> Unit, onSignOut: () -> Unit) {
+    Row(Modifier.fillMaxSize().padding(start = SidePadding, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "LINK CLOUD",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 0.5.sp,
+            color = Accent,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White) }
+        AccountMenu(email, onRefresh, onSignOut)
+    }
+}
+
+/** The red square with the account's initial (as on Windows); opens Refresh / Sign out. */
+@Composable
+private fun AccountMenu(email: String?, onRefresh: () -> Unit, onSignOut: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier
+                .padding(10.dp)
+                .size(30.dp)
+                .background(Accent, RoundedCornerShape(4.dp))
+                .clickable { open = true },
+            contentAlignment = Alignment.Center,
         ) {
-            items(cards, key = { it.id }) { card(it) }
+            Text(
+                email?.firstOrNull()?.uppercase() ?: "?",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = Color.White,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (email != null) {
+                Text(email, fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                HorizontalDivider()
+            }
+            DropdownMenuItem(
+                text = { Text("Refresh") },
+                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                onClick = { open = false; onRefresh() },
+            )
+            DropdownMenuItem(
+                text = { Text("Sign out") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null) },
+                onClick = { open = false; onSignOut() },
+            )
         }
     }
 }
 
 @Composable
-private fun LibraryHeader(title: String, sort: LibrarySort, onSort: (LibrarySort) -> Unit) {
+private fun SearchField(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = Color.White)
+        }
+        Row(
+            Modifier
+                .weight(1f)
+                .height(40.dp)
+                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                .padding(start = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                if (query.isEmpty()) Text("Titles, languages", color = TextMuted, fontSize = 15.sp)
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    cursorBrush = SolidColor(Color.White),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Default.Clear, contentDescription = "Clear", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryHeader(title: String, count: Int, sort: LibrarySort, onSort: (LibrarySort) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-        )
+        SectionTitle(title, Modifier.weight(1f, fill = false))
+        Text("  $count", fontSize = 14.sp, color = TextMuted, modifier = Modifier.weight(1f))
         Box {
             TextButton(onClick = { open = true }) {
-                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(sort.label)
+                Text(sort.label, color = TextSecondary, fontSize = 13.sp)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 LibrarySort.entries.forEach { option ->
@@ -235,64 +423,20 @@ private fun LibraryHeader(title: String, sort: LibrarySort, onSort: (LibrarySort
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    TopAppBar(
-        navigationIcon = {
-            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search") }
-        },
-        title = {
-            TextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text("Search titles, languages") },
-                singleLine = true,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Default.Clear, contentDescription = "Clear") }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-        },
-    )
-}
-
-@Composable
-private fun OverflowMenu(onRefresh: () -> Unit, onSignOut: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("Refresh") }, onClick = { open = false; onRefresh() })
-            DropdownMenuItem(text = { Text("Sign out") }, onClick = { open = false; onSignOut() })
-        }
-    }
-}
-
 @Composable
 private fun OfflineBanner(error: String, onRetry: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 12.dp)
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+            .padding(bottom = 14.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
             .padding(start = 12.dp),
     ) {
-        Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(18.dp))
+        Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(18.dp), tint = TextSecondary)
         Spacer(Modifier.width(10.dp))
-        Text("$error Showing your saved library.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-        TextButton(onClick = onRetry) { Text("Retry") }
+        Text("$error Showing your saved library.", fontSize = 12.sp, color = TextSecondary, modifier = Modifier.weight(1f))
+        TextButton(onClick = onRetry) { Text("Retry", color = Accent) }
     }
 }
 
@@ -303,8 +447,8 @@ private fun ErrorState(message: String, onRetry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(40.dp))
-        Text(message, textAlign = TextAlign.Center)
+        Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(44.dp), tint = TextSecondary)
+        Text(message, textAlign = TextAlign.Center, color = TextSecondary)
         Button(onClick = onRetry) { Text("Retry") }
     }
 }

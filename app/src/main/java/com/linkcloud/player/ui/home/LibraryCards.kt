@@ -1,13 +1,18 @@
 package com.linkcloud.player.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,15 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -33,17 +37,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.ui.common.formatDuration
 import com.linkcloud.player.ui.common.formatSize
+import com.linkcloud.player.ui.theme.Accent
+import com.linkcloud.player.ui.theme.Background
+import com.linkcloud.player.ui.theme.PlaceholderBottom
+import com.linkcloud.player.ui.theme.PlaceholderTop
+import com.linkcloud.player.ui.theme.RemainingText
+import com.linkcloud.player.ui.theme.Surface
+import com.linkcloud.player.ui.theme.TextMuted
+import com.linkcloud.player.ui.theme.TextPrimary
+import com.linkcloud.player.ui.theme.TextSecondary
 
-private val CardShape = RoundedCornerShape(8.dp)
+private val CardShape = RoundedCornerShape(6.dp)
 
 /** "2022 · 1080p · 2h 10m · 4.2 GB" (the Windows card's MetaLine). */
 fun LibraryCard.metaLine(withSize: Boolean = true): String = listOfNotNull(
@@ -53,17 +68,35 @@ fun LibraryCard.metaLine(withSize: Boolean = true): String = listOfNotNull(
     if (withSize) formatSize(file.sizeBytes) else null,
 ).joinToString("  ·  ")
 
-/** The server's thumbnail over a placeholder (shown while loading, or when there is none). */
+val LibraryCard.remainingLabel: String?
+    get() = if (isResumable && durationMs > 0) "${formatDuration(remainingMs)} left" else null
+
+/**
+ * The server's thumbnail over a dark gradient. Without a thumbnail the
+ * placeholder shows a film icon and, if [showTitle], the title (as on Windows).
+ */
 @Composable
-fun Thumbnail(card: LibraryCard, modifier: Modifier = Modifier) {
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        Icon(
-            Icons.Default.Movie,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(32.dp),
-        )
-        if (card.thumbnailUrl != null) {
+fun Thumbnail(card: LibraryCard, modifier: Modifier = Modifier, showTitle: Boolean = true, iconSize: Dp = 40.dp) {
+    Box(
+        modifier.background(Brush.linearGradient(listOf(PlaceholderTop, PlaceholderBottom))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (card.thumbnailUrl == null) {
+            Icon(Icons.Default.Movie, contentDescription = null, tint = Color.White.copy(alpha = 0.13f), modifier = Modifier.size(iconSize))
+            if (showTitle) {
+                Text(
+                    card.title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    lineHeight = 18.sp,
+                    color = Color.White.copy(alpha = 0.6f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        } else {
             AsyncImage(
                 model = card.thumbnailUrl,
                 contentDescription = null,
@@ -74,170 +107,236 @@ fun Thumbnail(card: LibraryCard, modifier: Modifier = Modifier) {
     }
 }
 
+/** Thin red bar along the bottom edge of a thumbnail. */
 @Composable
-private fun ProgressLine(fraction: Float, modifier: Modifier = Modifier) {
-    LinearProgressIndicator(
-        progress = { fraction },
-        modifier = modifier.fillMaxWidth().height(3.dp),
-        color = MaterialTheme.colorScheme.primary,
-        trackColor = Color.White.copy(alpha = 0.25f),
-        strokeCap = StrokeCap.Butt,
-        gapSize = 0.dp,
-        drawStopIndicator = {},
-    )
+fun ProgressBar(fraction: Float, modifier: Modifier = Modifier, height: Dp = 3.dp, rounded: Boolean = false) {
+    val shape = if (rounded) RoundedCornerShape(height / 2) else RoundedCornerShape(0.dp)
+    Box(modifier.fillMaxWidth().height(height).clip(shape).background(Color(0x80808080))) {
+        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().background(Accent))
+    }
 }
 
 @Composable
-private fun Badge(text: String, modifier: Modifier = Modifier) {
+private fun DurationBadge(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        style = MaterialTheme.typography.labelSmall,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
         color = Color.White,
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-            .padding(horizontal = 5.dp, vertical = 2.dp),
+            .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(3.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
     )
 }
 
-/** A tile in the "My Library" grid or the My List row. */
 @Composable
-fun PosterCard(card: LibraryCard, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
-    Column(
-        modifier
-            .clip(CardShape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(bottom = 6.dp),
+private fun WatchedBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(22.dp).background(Color.Black.copy(alpha = 0.8f), CircleShape),
+        contentAlignment = Alignment.Center,
     ) {
+        Icon(Icons.Default.Check, contentDescription = "Watched", tint = Color.White, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun PlayCircle(size: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(size)
+            .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+            .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.55f))
+    }
+}
+
+/** A video in the "My Library" grid or the My List row (the Windows CardTemplate). */
+@Composable
+fun VideoCard(card: LibraryCard, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
+    Column(modifier.clip(CardShape).combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape)) {
             Thumbnail(card, Modifier.fillMaxSize())
-            if (card.isWatched) {
-                Icon(
-                    Icons.Default.CheckCircle,
-                    contentDescription = "Watched",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                        .size(18.dp),
+            card.durationMs.takeIf { it > 0 }?.let {
+                DurationBadge(formatDuration(it), Modifier.align(Alignment.BottomEnd).padding(6.dp))
+            }
+            if (card.isWatched) WatchedBadge(Modifier.align(Alignment.TopEnd).padding(6.dp))
+            if (card.isResumable) {
+                ProgressBar(
+                    card.progressFraction,
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp, vertical = 4.dp),
+                    rounded = true,
                 )
             }
-            card.durationMs.takeIf { it > 0 }?.let {
-                Badge(formatDuration(it), Modifier.align(Alignment.BottomEnd).padding(5.dp))
-            }
-            if (card.isResumable) ProgressLine(card.progressFraction, Modifier.align(Alignment.BottomCenter))
         }
-        Spacer(Modifier.height(6.dp))
         Text(
-            card.title,
-            style = MaterialTheme.typography.titleSmall,
+            card.displayTitle,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
+            modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp),
         )
-        val meta = listOfNotNull(card.year?.toString(), card.quality).joinToString("  ·  ")
-        if (meta.isNotEmpty()) {
-            Text(
-                meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 2.dp),
-            )
-        }
-    }
-}
-
-/** A Continue Watching tile: wider, with the progress bar and time left. */
-@Composable
-fun ContinueCard(card: LibraryCard, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.width(240.dp).clip(CardShape).combinedClickable(onClick = onClick).padding(bottom = 6.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape)) {
-            Thumbnail(card, Modifier.fillMaxSize())
-            Icon(
-                Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    .padding(6.dp)
-                    .size(28.dp),
-            )
-            ProgressLine(card.progressFraction, Modifier.align(Alignment.BottomCenter))
+        val meta = card.metaLine(withSize = false).ifEmpty { formatSize(card.file.sizeBytes) }
+        Text(
+            meta,
+            fontSize = 12.sp,
+            color = TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+        )
+        card.remainingLabel?.let {
+            Text(it, fontSize = 12.sp, color = TextSecondary, modifier = Modifier.padding(horizontal = 2.dp))
         }
         Spacer(Modifier.height(6.dp))
-        Text(card.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (card.durationMs > 0) {
+    }
+}
+
+/**
+ * A Continue Watching tile (the Windows ContinueCardTemplate): a landscape
+ * strip, thumbnail on the left with a play button and the progress along its
+ * bottom, title and time left on the right. On a phone the tiles are stacked
+ * full width (no half-visible tile at the screen edge).
+ */
+@Composable
+fun ContinueTile(card: LibraryCard, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
+    Row(
+        modifier
+            .height(88.dp)
+            .clip(CardShape)
+            .background(Surface)
+            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)), CardShape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(156.dp).fillMaxHeight()) {
+            Thumbnail(card, Modifier.fillMaxSize(), showTitle = false, iconSize = 28.dp)
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f)))
+            PlayCircle(34.dp, Modifier.align(Alignment.Center))
+            ProgressBar(card.progressFraction, Modifier.align(Alignment.BottomCenter))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(
-                "${formatDuration(card.remainingMs)} left",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                card.displayTitle,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+            card.remainingLabel?.let {
+                Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = RemainingText, modifier = Modifier.padding(top = 4.dp))
+            }
         }
     }
 }
 
-/** The big card at the top: what to watch next. */
+/**
+ * The big full-width picture at the top (the Windows hero), drawn edge to
+ * edge and under the status bar. [topInset] keeps the text clear of the top bar.
+ */
 @Composable
-fun HeroCard(card: LibraryCard, onPlay: () -> Unit, onStartOver: () -> Unit, modifier: Modifier = Modifier) {
+fun Hero(card: LibraryCard, onPlay: () -> Unit, onStartOver: () -> Unit, modifier: Modifier = Modifier, topInset: Dp = 0.dp) {
     val resumable = card.isResumable
-    Column(modifier) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))) {
-            Thumbnail(card, Modifier.fillMaxSize())
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))),
-            )
-            Column(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
-                Text(
-                    if (resumable) "CONTINUE WATCHING" else "RECENTLY ADDED",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
+    Column(modifier.fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Taller than the 16:9 picture so there is room to fade it out under the
+            // text, but capped so a wide (landscape / tablet) screen isn't all hero.
+            val imageHeight = (maxWidth * 0.82f).coerceAtMost(460.dp) + topInset
+            Box(Modifier.fillMaxWidth().height(imageHeight)) {
+                Thumbnail(card, Modifier.fillMaxSize(), showTitle = false, iconSize = 72.dp)
+                // Dark at the top (status bar, top bar) and fading into the page at the bottom.
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.55f),
+                            0.22f to Color.Transparent,
+                            0.4f to Color.Transparent,
+                            0.62f to Background.copy(alpha = 0.55f),
+                            0.8f to Background.copy(alpha = 0.92f),
+                            1f to Background,
+                        ),
+                    ),
                 )
-                Text(
-                    card.displayTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(card.metaLine(), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f))
-            }
-            if (resumable) ProgressLine(card.progressFraction, Modifier.align(Alignment.BottomCenter))
-        }
-        if (card.languages.isNotEmpty()) {
-            Text(
-                "Audio: " + card.languages.joinToString("  ·  "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 10.dp),
-        ) {
-            Button(onClick = onPlay) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (resumable) "Resume" else "Play")
-            }
-            if (resumable) {
-                OutlinedButton(onClick = onStartOver) {
-                    Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Start over")
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        if (resumable) "CONTINUE WATCHING" else "RECENTLY ADDED",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.5.sp,
+                        color = Accent,
+                    )
+                    Text(
+                        card.title,
+                        fontSize = 30.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Text(
+                        card.metaLine(),
+                        fontSize = 13.sp,
+                        color = Color(0xFFE5E5E5),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    if (card.languages.isNotEmpty()) {
+                        Text(
+                            "Audio: " + card.languages.joinToString("  ·  "),
+                            fontSize = 12.sp,
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                 }
-                Text(
-                    "${formatDuration(card.remainingMs)} left",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (resumable) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp).width(280.dp)) {
+                    ProgressBar(card.progressFraction, Modifier.weight(1f), height = 4.dp, rounded = true)
+                    card.remainingLabel?.let { Text(it, fontSize = 12.sp, color = TextSecondary, modifier = Modifier.padding(start = 10.dp)) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 14.dp)) {
+                Button(
+                    onClick = onPlay,
+                    shape = RoundedCornerShape(5.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (resumable) "Resume" else "Play", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                if (resumable) {
+                    Button(
+                        onClick = onStartOver,
+                        shape = RoundedCornerShape(5.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x996D6D6E), contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Start over", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }

@@ -14,6 +14,8 @@ private val DarkColors = darkColorScheme(
     surface = Surface,
     onSurface = TextPrimary,
     surfaceVariant = SurfaceVariant,
+    surfaceContainer = Surface,
+    surfaceContainerHigh = SurfaceVariant,
     onSurfaceVariant = TextSecondary,
     error = Danger,
 )

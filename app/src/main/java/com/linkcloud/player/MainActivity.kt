@@ -1,9 +1,15 @@
 package com.linkcloud.player
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import com.linkcloud.player.ui.AppNavHost
 import com.linkcloud.player.ui.theme.LinkCloudPlayerTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -12,10 +18,24 @@ import dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Always light status-bar icons: the app is always dark, even when the
+        // phone uses a light theme.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         setContent {
             LinkCloudPlayerTheme {
-                AppNavHost()
+                // The Surface sets the dark background and, just as important,
+                // the default text/icon colour (light): without it, any Text
+                // without its own colour is drawn black.
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                ) {
+                    AppNavHost()
+                }
             }
         }
     }

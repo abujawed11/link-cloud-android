@@ -50,6 +50,9 @@ class HomeViewModel @Inject constructor(
     private val query = MutableStateFlow("")
     private val sort = MutableStateFlow(LibrarySort.RecentlyAdded)
 
+    /** For the account button's initial and menu. */
+    val accountEmail: String? = auth.account?.email
+
     val ui: StateFlow<HomeUi> = combine(library.state, query, sort) { lib, q, s ->
         val searching = q.isNotBlank()
         val continueWatching = LibraryOrdering.continueWatching(lib.cards)
