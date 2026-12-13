@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phase 0 done** · Phase 1 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phases 0–1 done** · Phase 2 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -10,19 +10,19 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | Phase | Status | Done |
 |---|---|---|
 | 0 — Setup and spike | ✅ Done | 6 / 6 |
-| 1 — Login and library | 🟡 In progress | 1 / 3 |
-| 2 — Player core | ⬜ Not started | 0 / 5 |
+| 1 — Login and library | ✅ Done | 3 / 3 |
+| 2 — Player core | 🟡 In progress | 0 / 5 |
 | 3 — Prefetch buffer | ⬜ Not started | 0 / 4 |
 | 4 — Background, PiP, media session | ⬜ Not started | 0 / 3 |
 | 5 — Library actions and live updates | ⬜ Not started | 0 / 5 |
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
-| **Overall** | | **7 / 33 (~21 %)** |
+| **Overall** | | **9 / 33 (~27 %)** |
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,
 Compose BOM 2026.12.00 (needs compileSdk **37.1**), Navigation 2.10.2, OkHttp 5.5.1,
-Room 2.8.5, Coil 3.7.0,
+Room 2.8.5, Coil 3.7.0, WorkManager 2.12.0,
 kotlinx-serialization 1.13.0, coroutines 1.11.0, **LibVLC 3.7.8** (4.0 is still EAP).
 
 A native Android app that does what the Windows app (`LinkCloudPlayer`) does:
@@ -422,8 +422,8 @@ Notes from Phase 0:
 - The `ui/spike/` screens are temporary: login/library are replaced in Phase 1, the player grows into the real one in Phase 2.
 
 ### Phase 1 — Login and library (4–6 days)
-- [ ] `ApiClient`, persistent cookie jar, `SessionStore`, login screen, silent re-login. *(Code done 2026-12-13; to check on the phone.)*
-- [ ] `LibraryRepository` + Room snapshot; Home with Continue Watching, My List, grid; thumbnails via Coil; search; sort; pull to refresh. *(Code done 2026-12-13; to check on the phone.)*
+- [x] `ApiClient`, persistent cookie jar, `SessionStore`, login screen, silent re-login. *(On the phone 2026-12-13: reopening the app restores the session.)*
+- [x] `LibraryRepository` + Room snapshot; Home with Continue Watching, My List, grid; thumbnails via Coil; search; sort; pull to refresh. *(On the phone 2026-12-13; Home restyled like the Windows app.)*
 - [x] `TitleParser` port with unit tests. *(Plus tests for Continue Watching, sort, search and dates: 28 tests, all passing.)*
 
 **Done when:** the library matches the Windows app's, starts instantly from the snapshot, and survives an app restart without logging in again.
@@ -433,17 +433,27 @@ Notes from Phase 1:
 - Secrets: no Tink or Security-Crypto either. `core/security/SecureFile` encrypts with an AES-GCM key kept in the Android Keystore; it holds the saved login (`secure/session.bin`) and the cookies (`secure/cookies.bin`). Both are left out of backups (the key can't leave the phone).
 - Server and email are always remembered for the login form; the password and cookies only with "Remember me" (on by default). Sign out forgets the password, the cookies and the library snapshot.
 - The Room snapshot keeps each file's JSON as the server sent it, per account (server + email), so new server fields need no migration.
-- Tapping a card plays from the resume point (the "Resume / Start over" prompt comes in Phase 2); the hero has both buttons. The library refreshes when you come back to it if the list is over a minute old.
+- The library refreshes when you come back to it if the list is over a minute old.
+- Home looks like the Windows app (dark #141414, red #E50914, red LINK CLOUD wordmark, full-bleed hero). On a phone, Continue Watching is a stacked list of full-width landscape tiles (3, then "Show all"), not a sideways row, so no tile is cut off at the screen edge.
 - The `ui/spike/` player is still the Phase 0 one, opened from the new library.
 
 ### Phase 2 — Player core (6–8 days)
-- [ ] `PlayerEngine` warm-up, `VlcPlayer`, player screen with controls overlay, gestures, auto-hide, immersive, orientation.
-- [ ] Audio/subtitle pickers, external subtitles, speed, aspect/zoom, subtitle/audio delay.
-- [ ] Resume prompt, `:start-time`, reconnect logic, error screen with Retry.
-- [ ] `ProgressSync` with Room queue + WorkManager flush.
-- [ ] Long-pause resume fix (5.6).
+- [ ] `PlayerEngine` warm-up, `VlcPlayer`, player screen with controls overlay, gestures, auto-hide, immersive, orientation. *(Code done 2026-12-13; to check on the phone.)*
+- [ ] Audio/subtitle pickers, external subtitles, speed, aspect/zoom, subtitle/audio delay. *(Code done.)*
+- [ ] Resume prompt, `:start-time`, reconnect logic, error screen with Retry. *(Code done.)*
+- [ ] `ProgressSync` with Room queue + WorkManager flush. *(Code done; merge rules unit-tested in `StateRulesTest`.)*
+- [ ] Long-pause resume fix (5.6). *(Code done.)*
 
 **Done when:** watch 10 minutes on the phone, open the Windows app, and it resumes at the same spot (and the other way round). No audio gap after a 5-minute pause with Bluetooth headphones.
+
+Notes from Phase 2:
+- Files: `player/VlcPlayer.kt` (LibVLC wrapper, main thread, never touched after release; Phase 4 moves it into `PlaybackService` as is), `ui/player/PlayerViewModel.kt` (open, reconnect, progress, choices), `PlayerScreen.kt` (video + gestures), `PlayerControls.kt`, `PlayerSheets.kt`; `data/progress/` (`ProgressSync`, `StateRules`, `ProgressFlushWorker`). The `ui/spike/` player is gone.
+- Gestures: tap = controls; double-tap left/right third = −10/+10 s (tap again within 0.8 s to stack), middle third = play/pause; drag sideways = scrub (full width = 2 min); drag up/down right = volume, left = brightness (brightness is reset on leaving); pinch = Fit ⇄ Crop; long-press = 2x while held. Drags starting within 48 dp of the top/bottom edge are left to the system.
+- Controls: back, title, rotate (landscape ⇄ portrait) on top; ⟲10 / play / 10⟳ in the middle; seek bar (tap the end time for time left) and labelled buttons (Speed, Audio & Subtitles, Aspect, Lock, More) at the bottom, icon-over-label when the phone is upright. More = subtitle delay, audio delay (±50 ms), hardware decoding switch, codec info.
+- Errors: a failure before the first frame with hardware decoding retries once in software; then up to 3 reconnects at the last position (1, 2, 3 s apart, session checked first; budget resets after 15 s of good playback); then the error screen (Retry / Try software decoding / Back). Track, speed and delay choices are re-applied after a reconnect.
+- Resume prompt: tapping a card with a resume point asks "Resume from 42:10 / Start over". Continue Watching tiles and the hero's Resume button resume straight away.
+- Progress: recorded every 5 s while playing (not under 30 s), sent at most every 15 s and at once on pause / seek / end / leaving. Queue in Room table `pending_state` (DB version 2; from now on schema changes need real migrations). `ProgressFlushWorker` is scheduled on every queued change (1 min delay, needs network) as the safety net; it finds an empty queue when the app already sent it. Log: `sync.log`.
+- Long pause: resuming after more than 30 s paused, or after the audio output changed while paused (headphones / Bluetooth connected or removed), seeks to the current position first. Logged in `app.log` ("resume after … pause").
 
 ### Phase 3 — Prefetch buffer (6–9 days)
 - [ ] `StreamCacheProxy` port (section 6) + MockWebServer tests.

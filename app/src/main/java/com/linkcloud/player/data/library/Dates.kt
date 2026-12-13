@@ -19,6 +19,9 @@ object Dates {
             .getOrNull()
     }
 
+    /** Epoch millis → the ISO-8601 UTC text the server takes ("2026-12-13T10:20:30.123Z"). */
+    fun iso(ms: Long): String = Instant.ofEpochMilli(ms).toString()
+
     /** Thumbnail cache key, same text as the Windows app sends (`yyyyMMddTHHmmssZ`, UTC). */
     fun thumbnailVersion(generatedAt: String): String =
         parse(generatedAt)?.let { versionFormat.format(Instant.ofEpochMilli(it)) }

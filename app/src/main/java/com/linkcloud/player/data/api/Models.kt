@@ -85,6 +85,9 @@ internal data class UserEnvelope(val user: User)
 internal data class FilesEnvelope(val files: List<FileItem> = emptyList())
 
 @Serializable
+internal data class StateEnvelope(val state: FileState? = null)
+
+@Serializable
 internal data class ErrorEnvelope(val error: String? = null)
 
 /**

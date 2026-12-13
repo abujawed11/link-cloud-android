@@ -8,7 +8,13 @@ import com.linkcloud.player.data.auth.Account
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.db.LibraryDao
 import com.linkcloud.player.data.db.LibraryFileEntity
+import com.linkcloud.player.data.progress.ProgressSync
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +44,12 @@ data class LibraryState(
  * The library: one list for the hero, Continue Watching, My List and the grid
  * (port of the Windows app's LibraryStore). Opens from the Room snapshot at
  * once, then refreshes from the server and saves the new snapshot.
+ *
+ * Watch state (resume points, watched, My List) comes through
+ * [ProgressSync]: the cards show its local copy, so progress made in the
+ * player shows at once, before (or without) the server hearing of it.
+ *
+ * Main thread only.
  */
 @Singleton
 class LibraryRepository @Inject constructor(
@@ -45,21 +57,38 @@ class LibraryRepository @Inject constructor(
     private val auth: AuthRepository,
     private val dao: LibraryDao,
     private val json: Json,
+    private val sync: ProgressSync,
 ) {
     private val _state = MutableStateFlow(LibraryState())
     val state: StateFlow<LibraryState> = _state.asStateFlow()
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val refreshLock = Mutex()
     private var openedFor: String? = null
 
+    /** The server's list as last received (its own watch state, before local changes). */
+    private var files: List<FileItem> = emptyList()
+
+    init {
+        // A resume point / watched / My List changed locally: redraw the cards.
+        scope.launch {
+            sync.version.drop(1).collect {
+                if (files.isNotEmpty()) _state.update { it.copy(cards = toCards(files)) }
+            }
+        }
+    }
+
     /** Shows the account's snapshot (once per account), then refreshes from the server. */
     suspend fun open(account: Account) {
+        sync.attach(account)
         if (openedFor != account.key) {
             openedFor = account.key
             val snapshot = runCatching { dao.all(account.key) }
                 .onFailure { AppLog.write("app.log", "library snapshot unreadable: $it") }
                 .getOrDefault(emptyList())
                 .mapNotNull { row -> runCatching { json.decodeFromString(FileItem.serializer(), row.json) }.getOrNull() }
+            files = snapshot
+            sync.load(snapshot, replaceAll = true)
             if (snapshot.isNotEmpty()) {
                 _state.value = LibraryState(cards = toCards(snapshot), loaded = true)
             } else {
@@ -79,10 +108,11 @@ class LibraryRepository @Inject constructor(
                 _state.update { it.copy(refreshing = false) }
                 return@withLock
             }
-            val cards = toCards(files)
-            _state.value = LibraryState(cards = cards, loaded = true, fresh = true, refreshedAt = System.currentTimeMillis())
+            this.files = files
+            sync.load(files, replaceAll = true)
+            _state.value = LibraryState(cards = toCards(files), loaded = true, fresh = true, refreshedAt = System.currentTimeMillis())
             AppLog.write("app.log", "library refreshed: ${files.size} files")
-            saveSnapshot(account, cards.map { it.file })
+            saveSnapshot(account, files)
         } catch (e: CancellationException) {
             _state.update { it.copy(refreshing = false) }
             throw e
@@ -102,12 +132,16 @@ class LibraryRepository @Inject constructor(
     /** Sign out: forget every account's snapshot. */
     suspend fun clear() {
         openedFor = null
+        files = emptyList()
         _state.value = LibraryState()
         runCatching { dao.deleteAll() }
     }
 
     private fun toCards(files: List<FileItem>): List<LibraryCard> =
-        LibraryOrdering.sort(files.map { LibraryCard(it, api.thumbnailUrl(it)) }, LibrarySort.RecentlyAdded)
+        LibraryOrdering.sort(
+            files.map { LibraryCard(sync.withLocalState(it), api.thumbnailUrl(it)) },
+            LibrarySort.RecentlyAdded,
+        )
 
     private suspend fun saveSnapshot(account: Account, files: List<FileItem>) {
         try {

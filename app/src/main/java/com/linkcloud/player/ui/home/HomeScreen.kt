@@ -111,6 +111,7 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
     val ui by vm.ui.collectAsStateWithLifecycle()
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showAllContinue by rememberSaveable { mutableStateOf(false) }
+    var resumeFor by remember { mutableStateOf<LibraryCard?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
@@ -134,6 +135,8 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
         else scope.launch { snackbar.showSnackbar("This type of file can't be played.") }
     }
     val playFromResume: (LibraryCard) -> Unit = { card -> play(card, if (card.isResumable) card.positionMs else 0L) }
+    // A card with a resume point asks first: "Resume from 42:10" / "Start over".
+    val openCard: (LibraryCard) -> Unit = { card -> if (card.isResumable && card.file.isPlayable) resumeFor = card else play(card, 0L) }
 
     val showHero = ui.hero != null && !searchOpen
     // Solid top bar once the hero has scrolled away (or when there is no hero).
@@ -215,7 +218,7 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                         fullWidth("favorites") {
                             Section("My List") {
                                 items(ui.favorites, key = { it.id }) {
-                                    VideoCard(it, onClick = { playFromResume(it) }, modifier = Modifier.width(200.dp))
+                                    VideoCard(it, onClick = { openCard(it) }, modifier = Modifier.width(200.dp))
                                 }
                             }
                         }
@@ -239,7 +242,7 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                             )
                         }
                     }
-                    items(ui.grid, key = { it.id }) { card -> VideoCard(card, onClick = { playFromResume(card) }) }
+                    items(ui.grid, key = { it.id }) { card -> VideoCard(card, onClick = { openCard(card) }) }
                 }
             }
         }
@@ -269,6 +272,21 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
         }
 
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = navBar))
+    }
+
+    resumeFor?.let { card ->
+        ResumeSheet(
+            card = card,
+            onResume = {
+                resumeFor = null
+                play(card, card.positionMs)
+            },
+            onStartOver = {
+                resumeFor = null
+                play(card, 0L)
+            },
+            onDismiss = { resumeFor = null },
+        )
     }
 }
 

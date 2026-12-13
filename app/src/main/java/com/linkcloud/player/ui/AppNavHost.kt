@@ -20,7 +20,7 @@ import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.auth.AuthState
 import com.linkcloud.player.ui.home.HomeScreen
 import com.linkcloud.player.ui.login.LoginScreen
-import com.linkcloud.player.ui.spike.SpikePlayerScreen
+import com.linkcloud.player.ui.player.PlayerScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -30,8 +30,8 @@ import javax.inject.Inject
 @Serializable object LoginRoute
 @Serializable object HomeRoute
 
-/** @param hw hardware decoding on/off (on by default since Phase 0; a setting in Phase 7). */
-@Serializable data class PlayerRoute(val fileId: Int, val title: String, val startMs: Long, val hw: Boolean = true)
+/** @param startMs where to start (0 = from the beginning). */
+@Serializable data class PlayerRoute(val fileId: Int, val title: String, val startMs: Long)
 
 @HiltViewModel
 class AppViewModel @Inject constructor(auth: AuthRepository) : ViewModel() {
@@ -67,7 +67,7 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
             HomeScreen(onPlay = { card, startMs -> nav.navigate(PlayerRoute(card.id, card.title, startMs)) })
         }
         composable<PlayerRoute> {
-            SpikePlayerScreen(onBack = { nav.popBackStack() })
+            PlayerScreen(onBack = { nav.popBackStack() })
         }
     }
 }

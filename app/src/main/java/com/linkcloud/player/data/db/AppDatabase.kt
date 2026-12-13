@@ -57,9 +57,50 @@ interface LibraryDao {
     }
 }
 
-@Database(entities = [LibraryFileEntity::class], version = 1, exportSchema = true)
+/**
+ * One watch-state change not yet confirmed by the server (ProgressSync's
+ * offline queue, the Windows app's pending-state.json). Times are epoch ms.
+ */
+@Entity(tableName = "pending_state", primaryKeys = ["account", "fileId"])
+data class PendingStateEntity(
+    val account: String,
+    val fileId: Int,
+    /** Queue order: oldest first. */
+    val seq: Long,
+    val hasProgress: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val progressAt: Long,
+    val lastWatchedAt: Long?,
+    val watched: Boolean?,
+    val favorite: Boolean?,
+    val flagsAt: Long,
+    val version: Int,
+)
+
+@Dao
+interface PendingStateDao {
+    @Query("SELECT * FROM pending_state WHERE account = :account ORDER BY seq")
+    suspend fun all(account: String): List<PendingStateEntity>
+
+    @Query("DELETE FROM pending_state WHERE account = :account")
+    suspend fun deleteAccount(account: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(rows: List<PendingStateEntity>)
+
+    /** Writes the account's whole queue in one transaction (it is small). */
+    @Transaction
+    suspend fun replace(account: String, rows: List<PendingStateEntity>) {
+        deleteAccount(account)
+        insert(rows)
+    }
+}
+
+@Database(entities = [LibraryFileEntity::class, PendingStateEntity::class], version = 2, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
+    abstract fun pendingState(): PendingStateDao
 }
 
 @Module
@@ -69,10 +110,15 @@ object DatabaseModule {
     @Singleton
     fun database(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "link-cloud.db")
-            // Only caches live here so far: rebuilding beats a failed migration.
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            // Version 1 held only the library snapshot (a cache). From version 2
+            // on, pending_state holds unsent watch progress: later schema
+            // changes need real migrations (schemas are exported to app/schemas).
+            .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
             .build()
 
     @Provides
     fun libraryDao(db: AppDatabase): LibraryDao = db.library()
+
+    @Provides
+    fun pendingStateDao(db: AppDatabase): PendingStateDao = db.pendingState()
 }

@@ -5,6 +5,9 @@ import com.linkcloud.player.data.library.Dates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -92,6 +95,51 @@ class ApiClient @Inject constructor(
             ensureSuccess(res)
             json.decodeFromString(FilesEnvelope.serializer(), res.body.string()).files
         }
+
+    // ───────── Watch state (feature-roadmap.md, Phase 2) ─────────
+    // Each returns the state the server ended up with - which is another
+    // device's, if this write was older (last-write-wins on client_updated_at).
+
+    /** PUT /api/files/:id/state. Position 0 = "Remove from Continue Watching". Dates are ISO-8601. */
+    suspend fun putProgress(
+        fileId: Int,
+        positionMs: Long,
+        durationMs: Long,
+        clientUpdatedAt: String,
+        lastWatchedAt: String?,
+    ): FileState? = sendState(
+        "PUT",
+        fileId,
+        buildJsonObject {
+            put("position_ms", positionMs)
+            put("duration_ms", durationMs)
+            put("client_updated_at", clientUpdatedAt)
+            if (lastWatchedAt != null) put("last_watched_at", lastWatchedAt)
+        },
+    )
+
+    /** PATCH /api/files/:id/state: watched and/or favourite; null leaves a flag as it is. */
+    suspend fun patchState(fileId: Int, watched: Boolean?, favorite: Boolean?, clientUpdatedAt: String): FileState? =
+        sendState(
+            "PATCH",
+            fileId,
+            buildJsonObject {
+                put("client_updated_at", clientUpdatedAt)
+                if (watched != null) put("watched", watched)
+                if (favorite != null) put("favorite", favorite)
+            },
+        )
+
+    private suspend fun sendState(method: String, fileId: Int, body: JsonObject): FileState? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url("/api/files/$fileId/state"))
+            .method(method, body.toString().toRequestBody(JSON))
+            .build()
+        http.newCall(request).execute().use { res ->
+            ensureSuccess(res)
+            json.decodeFromString(StateEnvelope.serializer(), res.body.string()).state
+        }
+    }
 
     /**
      * The thumbnail's URL, or null when the file has none. `v` names this exact

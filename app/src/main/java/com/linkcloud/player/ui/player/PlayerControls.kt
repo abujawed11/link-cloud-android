@@ -1,0 +1,269 @@
+package com.linkcloud.player.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linkcloud.player.ui.common.formatTime
+import com.linkcloud.player.ui.theme.Accent
+
+/**
+ * The controls over the video: back and title at the top, ⟲10 / play / 10⟳
+ * in the middle, the seek bar and labelled buttons (speed, audio &
+ * subtitles, aspect, lock, more) at the bottom.
+ */
+@Composable
+fun PlayerControls(
+    ui: PlayerUi,
+    showRemaining: Boolean,
+    onBack: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onSkip: (Long) -> Unit,
+    onSeek: (Long) -> Unit,
+    onScrubbing: () -> Unit,
+    onToggleRemaining: () -> Unit,
+    onRotate: () -> Unit,
+    onLock: () -> Unit,
+    onOpenSheet: (PlayerSheet) -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = 0.7f),
+                    0.25f to Color.Black.copy(alpha = 0.2f),
+                    0.65f to Color.Black.copy(alpha = 0.2f),
+                    1f to Color.Black.copy(alpha = 0.8f),
+                ),
+            )
+            .windowInsetsPadding(WindowInsets.displayCutout),
+    ) {
+        // ───── Top: back, title, rotate ─────
+        Row(
+            Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Text(
+                ui.title,
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 4.dp),
+            )
+            IconButton(onClick = onRotate) {
+                Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate", tint = Color.White)
+            }
+        }
+
+        // ───── Centre: ⟲10, play / pause, 10⟳ (hidden while the spinner shows) ─────
+        if (!ui.loading && ui.buffering == null) {
+            Row(
+                Modifier.align(Alignment.Center),
+                horizontalArrangement = Arrangement.spacedBy(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoundButton(Icons.Default.Replay10, "Back 10 seconds", size = 52, iconSize = 34) { onSkip(-10_000) }
+                RoundButton(
+                    when {
+                        ui.vlc.ended -> Icons.Default.Replay
+                        ui.vlc.playing -> Icons.Default.Pause
+                        else -> Icons.Default.PlayArrow
+                    },
+                    if (ui.vlc.playing) "Pause" else "Play",
+                    size = 72,
+                    iconSize = 48,
+                    filled = true,
+                    onClick = onTogglePlay,
+                )
+                RoundButton(Icons.Default.Forward10, "Forward 10 seconds", size = 52, iconSize = 34) { onSkip(10_000) }
+            }
+        }
+
+        // ───── Bottom: seek bar + buttons ─────
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+            SeekBar(ui, showRemaining, onSeek, onScrubbing, onToggleRemaining)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Upright phone: icon over a short label; wider: icon and label side by side.
+                val compact = maxWidth < 560.dp
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val rate = formatRate(ui.settings.rate)
+                    LabelButton(Icons.Default.Speed, if (compact) rate else "Speed ($rate)", compact) { onOpenSheet(PlayerSheet.Speed) }
+                    LabelButton(Icons.Default.Subtitles, if (compact) "Audio" else "Audio & Subtitles", compact) {
+                        onOpenSheet(PlayerSheet.Tracks)
+                    }
+                    LabelButton(
+                        Icons.Default.AspectRatio,
+                        if (compact) "Aspect" else ui.settings.scale.label.substringBefore(" ("),
+                        compact,
+                    ) { onOpenSheet(PlayerSheet.Aspect) }
+                    LabelButton(Icons.Default.Lock, "Lock", compact, onClick = onLock)
+                    LabelButton(Icons.Default.MoreHoriz, "More", compact) { onOpenSheet(PlayerSheet.More) }
+                }
+            }
+        }
+    }
+}
+
+fun formatRate(rate: Float): String =
+    if (rate == rate.toInt().toFloat()) "${rate.toInt()}x" else "${rate}x"
+
+@Composable
+private fun SeekBar(
+    ui: PlayerUi,
+    showRemaining: Boolean,
+    onSeek: (Long) -> Unit,
+    onScrubbing: () -> Unit,
+    onToggleRemaining: () -> Unit,
+) {
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val length = ui.vlc.lengthMs
+    val time = ui.vlc.timeMs
+    val fraction = dragFraction ?: if (length > 0) (time.toFloat() / length).coerceIn(0f, 1f) else 0f
+    val shownTime = dragFraction?.let { (it * length).toLong() } ?: time
+
+    Box(Modifier.fillMaxWidth()) {
+        // The time being dragged to, big, above the bar.
+        dragFraction?.let {
+            Text(
+                formatTime(shownTime),
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(formatTime(shownTime), color = Color.White, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+        Slider(
+            value = fraction,
+            onValueChange = {
+                dragFraction = it
+                onScrubbing()
+            },
+            onValueChangeFinished = {
+                dragFraction?.let { onSeek((it * length).toLong()) }
+                dragFraction = null
+            },
+            enabled = length > 0,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+            ),
+            modifier = Modifier.weight(1f).height(36.dp),
+        )
+        Text(
+            if (showRemaining && length > 0) "−" + formatTime((length - shownTime).coerceAtLeast(0)) else formatTime(length),
+            color = Color.White,
+            fontSize = 13.sp,
+            modifier = Modifier
+                .width(72.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(onClick = onToggleRemaining)
+                .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun RoundButton(
+    icon: ImageVector,
+    label: String,
+    size: Int,
+    iconSize: Int,
+    filled: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(if (filled) Color.Black.copy(alpha = 0.45f) else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(iconSize.dp))
+    }
+}
+
+@Composable
+private fun LabelButton(icon: ImageVector, label: String, compact: Boolean, onClick: () -> Unit) {
+    val modifier = Modifier
+        .clip(RoundedCornerShape(6.dp))
+        .clickable(onClick = onClick)
+        .padding(horizontal = 8.dp, vertical = 6.dp)
+    if (compact) {
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+        }
+    } else {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = Color.White, fontSize = 13.sp, maxLines = 1)
+        }
+    }
+}

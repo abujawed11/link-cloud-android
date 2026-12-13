@@ -1,0 +1,266 @@
+package com.linkcloud.player.player
+
+import android.net.Uri
+import androidx.annotation.MainThread
+import com.linkcloud.player.core.log.AppLog
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
+import org.videolan.libvlc.util.VLCVideoLayout
+import java.util.Locale
+
+/** An audio or subtitle track as LibVLC lists it (id -1 = "Off"). */
+data class Track(val id: Int, val name: String)
+
+/** How the picture fills the screen. */
+enum class VideoScale(val label: String, val vlc: MediaPlayer.ScaleType) {
+    Fit("Fit to screen", MediaPlayer.ScaleType.SURFACE_BEST_FIT),
+    Crop("Crop (fill screen)", MediaPlayer.ScaleType.SURFACE_FIT_SCREEN),
+    Stretch("Stretch", MediaPlayer.ScaleType.SURFACE_FILL),
+    Ratio16x9("16:9", MediaPlayer.ScaleType.SURFACE_16_9),
+    Ratio4x3("4:3", MediaPlayer.ScaleType.SURFACE_4_3),
+    Original("Original size", MediaPlayer.ScaleType.SURFACE_ORIGINAL),
+}
+
+/** What LibVLC reports, as one value the UI can draw from. */
+data class VlcState(
+    val opening: Boolean = true,
+    /** 0-100 while buffering, null otherwise. */
+    val bufferingPercent: Float? = null,
+    val playing: Boolean = false,
+    val ended: Boolean = false,
+    /** Reached Playing at least once since the last [VlcPlayer.open]. */
+    val started: Boolean = false,
+    val timeMs: Long = 0,
+    val lengthMs: Long = 0,
+    val audioTracks: List<Track> = emptyList(),
+    val audioTrack: Int = -1,
+    val subtitleTracks: List<Track> = emptyList(),
+    val subtitleTrack: Int = -1,
+    /** Codec / resolution lines (what the phone is actually decoding). */
+    val info: List<String> = emptyList(),
+)
+
+sealed interface VlcEvent {
+    data object Error : VlcEvent
+    data object EndReached : VlcEvent
+    data object Paused : VlcEvent
+    data object Playing : VlcEvent
+    data object TracksChanged : VlcEvent
+}
+
+/**
+ * One LibVLC MediaPlayer and its video surface (the player half of the
+ * Windows app's PlayerView).
+ *
+ * All calls on the main thread; LibVLC delivers its events there too. Once
+ * [release]d, nothing touches the native player again: a call after release
+ * is a native crash, not an exception (PLAN.md 5.6).
+ */
+@MainThread
+class VlcPlayer(private val libVlc: LibVLC) {
+    private val player = MediaPlayer(libVlc).apply { setEventListener(::onEvent) }
+    private var attachedTo: VLCVideoLayout? = null
+    private var released = false
+
+    private val _state = MutableStateFlow(VlcState())
+    val state: StateFlow<VlcState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<VlcEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<VlcEvent> = _events.asSharedFlow()
+
+    val isPlaying: Boolean get() = !released && player.isPlaying
+    val timeMs: Long get() = if (released) 0 else player.time
+    val lengthMs: Long get() = if (released) 0 else player.length
+
+    // ───────── Video surface ─────────
+
+    fun attach(view: VLCVideoLayout) {
+        if (released || attachedTo === view) return
+        if (attachedTo != null) player.detachViews()
+        // Attach before play, so LibVLC never has to create a surface of its own.
+        player.attachViews(view, null, /* subtitles */ true, /* textureView */ false)
+        attachedTo = view
+    }
+
+    fun detach(view: VLCVideoLayout) {
+        if (released || attachedTo !== view) return
+        player.detachViews()
+        attachedTo = null
+    }
+
+    val hasSurface: Boolean get() = attachedTo != null
+
+    // ───────── Opening ─────────
+
+    /**
+     * Opens [url] at [startMs] and plays.
+     * @param hardware hardware decoding (LibVLC falls back to software per stream when it can't).
+     * @param subtitles external subtitle files to load with it.
+     */
+    fun open(url: String, startMs: Long, hardware: Boolean, subtitles: List<Uri>) {
+        if (released) return
+        val media = Media(libVlc, Uri.parse(url)).apply {
+            // force = false: LibVLC falls back to software when the hardware decoder can't take the stream.
+            setHWDecoderEnabled(hardware, false)
+            // Same as Windows: VLC's own buffer stays small; the real buffer is the
+            // server connection now, and the prefetch proxy from Phase 3.
+            addOption(":network-caching=1000")
+            if (startMs > 0) addOption(":start-time=" + String.format(Locale.US, "%.3f", startMs / 1000.0))
+            subtitles.forEach { addSlave(IMedia.Slave(IMedia.Slave.Type.Subtitle, 4, it.toString())) }
+        }
+        player.media = media
+        media.release() // the player holds its own reference
+        _state.value = VlcState(opening = true, timeMs = startMs, lengthMs = _state.value.lengthMs)
+        player.play()
+    }
+
+    // ───────── Controls ─────────
+
+    fun play() {
+        if (!released) player.play()
+    }
+
+    fun pause() {
+        if (!released && player.isPlaying) player.pause()
+    }
+
+    fun stop() {
+        if (!released) player.stop()
+    }
+
+    fun seekTo(ms: Long) {
+        if (released) return
+        player.setTime(ms.coerceAtLeast(0))
+        _state.update { it.copy(timeMs = ms.coerceAtLeast(0), ended = false) }
+    }
+
+    var rate: Float
+        get() = if (released) 1f else player.rate
+        set(value) {
+            if (!released) player.rate = value
+        }
+
+    fun setScale(scale: VideoScale) {
+        if (!released) player.videoScale = scale.vlc
+    }
+
+    fun selectAudio(id: Int) {
+        if (released) return
+        player.setAudioTrack(id)
+        refreshTracks()
+    }
+
+    fun selectSubtitle(id: Int) {
+        if (released) return
+        player.setSpuTrack(id)
+        refreshTracks()
+    }
+
+    /** Loads a subtitle file into what's playing and shows it. */
+    fun addSubtitle(uri: Uri) {
+        if (!released) player.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
+    }
+
+    /** Positive = later (LibVLC takes microseconds). */
+    fun setAudioDelay(ms: Long) {
+        if (!released) player.setAudioDelay(ms * 1000)
+    }
+
+    fun setSubtitleDelay(ms: Long) {
+        if (!released) player.setSpuDelay(ms * 1000)
+    }
+
+    fun release() {
+        if (released) return
+        player.setEventListener(null)
+        player.stop()
+        if (attachedTo != null) player.detachViews()
+        attachedTo = null
+        player.release()
+        released = true
+    }
+
+    // ───────── LibVLC events ─────────
+
+    private fun onEvent(event: MediaPlayer.Event) {
+        if (released) return
+        when (event.type) {
+            MediaPlayer.Event.Opening -> _state.update { it.copy(opening = true) }
+            MediaPlayer.Event.Buffering -> _state.update {
+                it.copy(bufferingPercent = event.buffering.takeIf { b -> b < 100f })
+            }
+            MediaPlayer.Event.Playing -> {
+                _state.update { it.copy(playing = true, opening = false, ended = false, started = true) }
+                refreshTracks()
+                refreshInfo()
+                _events.tryEmit(VlcEvent.Playing)
+            }
+            MediaPlayer.Event.Paused -> {
+                _state.update { it.copy(playing = false) }
+                _events.tryEmit(VlcEvent.Paused)
+            }
+            MediaPlayer.Event.Stopped -> _state.update { it.copy(playing = false) }
+            MediaPlayer.Event.EndReached -> {
+                _state.update { it.copy(playing = false, ended = true, bufferingPercent = null) }
+                _events.tryEmit(VlcEvent.EndReached)
+            }
+            MediaPlayer.Event.EncounteredError -> {
+                _state.update { it.copy(playing = false, opening = false, bufferingPercent = null) }
+                _events.tryEmit(VlcEvent.Error)
+            }
+            MediaPlayer.Event.TimeChanged -> _state.update { it.copy(timeMs = event.timeChanged, opening = false) }
+            MediaPlayer.Event.LengthChanged -> _state.update { it.copy(lengthMs = event.lengthChanged) }
+            MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
+                refreshTracks()
+                _events.tryEmit(VlcEvent.TracksChanged)
+            }
+            MediaPlayer.Event.Vout -> refreshInfo()
+        }
+    }
+
+    private fun refreshTracks() {
+        if (released) return
+        _state.update {
+            it.copy(
+                audioTracks = player.audioTracks?.map { t -> Track(t.id, trackName(t.id, t.name)) }.orEmpty(),
+                audioTrack = player.audioTrack,
+                subtitleTracks = player.spuTracks?.map { t -> Track(t.id, trackName(t.id, t.name)) }.orEmpty(),
+                subtitleTrack = player.spuTrack,
+            )
+        }
+    }
+
+    private fun trackName(id: Int, name: String?): String = if (id == -1) "Off" else name?.takeIf { it.isNotBlank() } ?: "Track $id"
+
+    private fun refreshInfo() {
+        val media = player.media ?: return // retained by getMedia(): must be released
+        try {
+            val lines = (0 until media.trackCount).mapNotNull { media.getTrack(it) }.mapNotNull { t ->
+                val lang = t.language?.let { " [$it]" }.orEmpty()
+                when (t) {
+                    is IMedia.VideoTrack -> {
+                        val fps = if (t.frameRateDen > 0) String.format(Locale.US, " %.2f fps", t.frameRateNum.toDouble() / t.frameRateDen) else ""
+                        "Video: ${t.codec} ${t.width}x${t.height}$fps"
+                    }
+                    is IMedia.AudioTrack -> "Audio: ${t.codec} ${t.channels}ch ${t.rate} Hz$lang"
+                    is IMedia.SubtitleTrack -> "Subtitle: ${t.codec}$lang"
+                    else -> null
+                }
+            }
+            _state.update { it.copy(info = lines) }
+        } catch (e: Exception) {
+            AppLog.write("app.log", "track info failed: $e")
+        } finally {
+            media.release()
+        }
+    }
+}
