@@ -1,4 +1,4 @@
-package com.linkcloud.player.ui.spike
+package com.linkcloud.player.ui.common
 
 import java.util.Locale
 
@@ -19,4 +19,16 @@ fun formatSize(bytes: Long): String {
         i++
     }
     return String.format(Locale.US, if (i == 0) "%.0f %s" else "%.1f %s", size, units[i])
+}
+
+/** "1h 5m", "42m", "30s" (the Windows app's FileCard.FormatDuration). */
+fun formatDuration(ms: Long): String {
+    val total = ms.coerceAtLeast(0) / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    return when {
+        h > 0 -> "${h}h ${m}m"
+        m > 0 -> "${m}m"
+        else -> "${total % 60}s"
+    }
 }

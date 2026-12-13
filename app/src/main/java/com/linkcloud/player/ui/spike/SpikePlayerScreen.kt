@@ -1,5 +1,6 @@
 package com.linkcloud.player.ui.spike
 
+import com.linkcloud.player.ui.common.formatTime
 import android.content.pm.ActivityInfo
 import android.view.View
 import android.view.WindowManager

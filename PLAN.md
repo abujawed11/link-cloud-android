@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phase 0 done** · Phase 1 next · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phase 0 done** · Phase 1 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -10,18 +10,19 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | Phase | Status | Done |
 |---|---|---|
 | 0 — Setup and spike | ✅ Done | 6 / 6 |
-| 1 — Login and library | ⬜ Not started | 0 / 3 |
+| 1 — Login and library | 🟡 In progress | 1 / 3 |
 | 2 — Player core | ⬜ Not started | 0 / 5 |
 | 3 — Prefetch buffer | ⬜ Not started | 0 / 4 |
 | 4 — Background, PiP, media session | ⬜ Not started | 0 / 3 |
 | 5 — Library actions and live updates | ⬜ Not started | 0 / 5 |
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
-| **Overall** | | **6 / 33 (~18 %)** |
+| **Overall** | | **7 / 33 (~21 %)** |
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,
 Compose BOM 2026.12.00 (needs compileSdk **37.1**), Navigation 2.10.2, OkHttp 5.5.1,
+Room 2.8.5, Coil 3.7.0,
 kotlinx-serialization 1.13.0, coroutines 1.11.0, **LibVLC 3.7.8** (4.0 is still EAP).
 
 A native Android app that does what the Windows app (`LinkCloudPlayer`) does:
@@ -421,11 +422,19 @@ Notes from Phase 0:
 - The `ui/spike/` screens are temporary: login/library are replaced in Phase 1, the player grows into the real one in Phase 2.
 
 ### Phase 1 — Login and library (4–6 days)
-- [ ] `ApiClient`, persistent cookie jar, `SessionStore`, login screen, silent re-login.
-- [ ] `LibraryRepository` + Room snapshot; Home with Continue Watching, My List, grid; thumbnails via Coil; search; sort; pull to refresh.
-- [ ] `TitleParser` port with unit tests.
+- [ ] `ApiClient`, persistent cookie jar, `SessionStore`, login screen, silent re-login. *(Code done 2026-12-13; to check on the phone.)*
+- [ ] `LibraryRepository` + Room snapshot; Home with Continue Watching, My List, grid; thumbnails via Coil; search; sort; pull to refresh. *(Code done 2026-12-13; to check on the phone.)*
+- [x] `TitleParser` port with unit tests. *(Plus tests for Continue Watching, sort, search and dates: 28 tests, all passing.)*
 
 **Done when:** the library matches the Windows app's, starts instantly from the snapshot, and survives an app restart without logging in again.
+
+Notes from Phase 1:
+- No Retrofit: `ApiClient` calls OkHttp directly (as in the Phase 0 spike); it's a handful of endpoints and keeps the dependency list short.
+- Secrets: no Tink or Security-Crypto either. `core/security/SecureFile` encrypts with an AES-GCM key kept in the Android Keystore; it holds the saved login (`secure/session.bin`) and the cookies (`secure/cookies.bin`). Both are left out of backups (the key can't leave the phone).
+- Server and email are always remembered for the login form; the password and cookies only with "Remember me" (on by default). Sign out forgets the password, the cookies and the library snapshot.
+- The Room snapshot keeps each file's JSON as the server sent it, per account (server + email), so new server fields need no migration.
+- Tapping a card plays from the resume point (the "Resume / Start over" prompt comes in Phase 2); the hero has both buttons. The library refreshes when you come back to it if the list is over a minute old.
+- The `ui/spike/` player is still the Phase 0 one, opened from the new library.
 
 ### Phase 2 — Player core (6–8 days)
 - [ ] `PlayerEngine` warm-up, `VlcPlayer`, player screen with controls overlay, gestures, auto-hide, immersive, orientation.

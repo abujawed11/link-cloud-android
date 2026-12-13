@@ -1,13 +1,11 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 and older. The saved login and cookies are encrypted with a key
+  that never leaves this phone's Keystore, so a restored copy can't be read:
+  leave them out. Logs and the library snapshot (a cache) are left out too.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="secure/" />
+    <exclude domain="file" path="logs/" />
+    <exclude domain="database" path="link-cloud.db" />
 </full-backup-content>

@@ -1,15 +1,22 @@
 package com.linkcloud.player
 
 import android.app.Application
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import com.linkcloud.player.core.log.AppLog
 import com.linkcloud.player.player.PlayerEngine
 import dagger.hilt.android.HiltAndroidApp
+import okhttp3.OkHttpClient
 import javax.inject.Inject
 
 @HiltAndroidApp
-class LinkCloudApp : Application() {
+class LinkCloudApp : Application(), SingletonImageLoader.Factory {
 
     @Inject lateinit var playerEngine: PlayerEngine
+    @Inject lateinit var okHttp: OkHttpClient
 
     override fun onCreate() {
         super.onCreate()
@@ -19,4 +26,15 @@ class LinkCloudApp : Application() {
         // thread, so it is ready by the time the user presses Play.
         playerEngine.warmup()
     }
+
+    /**
+     * Coil loads thumbnails with the app's OkHttp client, so the login cookie
+     * goes along. Thumbnail URLs carry `?v=<generated at>`, so Coil's disk
+     * cache can keep them for good (a new thumbnail gets a new URL).
+     */
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { okHttp })) }
+            .crossfade(true)
+            .build()
 }

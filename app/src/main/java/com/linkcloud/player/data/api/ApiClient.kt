@@ -1,6 +1,7 @@
 package com.linkcloud.player.data.api
 
 import com.linkcloud.player.core.net.SessionCookieJar
+import com.linkcloud.player.data.library.Dates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -17,7 +18,8 @@ import javax.inject.Singleton
 /**
  * Thin wrapper around the link-cloud backend's HTTP API (port of the
  * Windows app's ApiClient.cs). Auth is the server's `token` cookie, kept by
- * [SessionCookieJar].
+ * [SessionCookieJar]. Signing in again after a 401 is
+ * [com.linkcloud.player.data.auth.AuthRepository]'s job, not this class's.
  */
 @Singleton
 class ApiClient @Inject constructor(
@@ -25,10 +27,21 @@ class ApiClient @Inject constructor(
     private val cookies: SessionCookieJar,
     private val json: Json,
 ) {
+    /** The server in use; null before sign-in. */
     @Volatile
     var baseUrl: HttpUrl? = null
         private set
 
+    /** Points the client at a server without signing in (a saved session at start-up). */
+    fun useServer(server: String) {
+        baseUrl = parseServerUrl(server)
+    }
+
+    fun forgetServer() {
+        baseUrl = null
+    }
+
+    /** Signs in to [server]; on success the client uses that server from now on. */
     suspend fun login(server: String, email: String, password: String): User = withContext(Dispatchers.IO) {
         val base = parseServerUrl(server)
         val body = json.encodeToString(LoginRequest.serializer(), LoginRequest(email.trim(), password))
@@ -41,12 +54,58 @@ class ApiClient @Inject constructor(
         }
     }
 
+    /** The signed-in user, or null when the session has expired (401). */
+    suspend fun me(): User? = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(url("/api/auth/me")).build()).execute().use { res ->
+            if (res.code == 401) return@use null
+            ensureSuccess(res)
+            json.decodeFromString(UserEnvelope.serializer(), res.body.string()).user
+        }
+    }
+
+    /** Best effort: tells the server to end the session. Failures are ignored. */
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder().url(url("/api/auth/logout")).post(ByteArray(0).toRequestBody()).build()
+            http.newCall(request).execute().close()
+        }
+        Unit
+    }
+
     suspend fun getFiles(includeState: Boolean = true): List<FileItem> = withContext(Dispatchers.IO) {
-        val url = requireBase().resolve(if (includeState) "/api/files?include=state" else "/api/files")!!
-        http.newCall(Request.Builder().url(url).build()).execute().use { res ->
+        getFilesAt(if (includeState) "/api/files?include=state" else "/api/files")
+    }
+
+    /**
+     * Just these files (the user's own, not trashed), for a live update. An id
+     * missing from the answer means the file is gone or in the Trash. The
+     * server takes at most 200 ids per call; longer lists are split.
+     */
+    suspend fun getFiles(ids: Collection<Int>, includeState: Boolean = true): List<FileItem> = withContext(Dispatchers.IO) {
+        ids.distinct().chunked(200).flatMap { chunk ->
+            getFilesAt("/api/files?ids=${chunk.joinToString(",")}" + if (includeState) "&include=state" else "")
+        }
+    }
+
+    private fun getFilesAt(pathAndQuery: String): List<FileItem> =
+        http.newCall(Request.Builder().url(url(pathAndQuery)).build()).execute().use { res ->
             ensureSuccess(res)
             json.decodeFromString(FilesEnvelope.serializer(), res.body.string()).files
         }
+
+    /**
+     * The thumbnail's URL, or null when the file has none. `v` names this exact
+     * version, so the image can be cached for good and a regenerated thumbnail
+     * gets a new URL (same as the Windows app's ThumbnailCache).
+     */
+    fun thumbnailUrl(file: FileItem): String? {
+        val base = baseUrl ?: return null
+        val generated = file.thumbGeneratedAt ?: return null
+        return base.newBuilder()
+            .encodedPath("/api/files/${file.id}/thumbnail")
+            .addQueryParameter("v", Dates.thumbnailVersion(generated))
+            .build()
+            .toString()
     }
 
     /** The login cookie's raw JWT, for consumers that can't use OkHttp's cookies (LibVLC). */
@@ -64,11 +123,7 @@ class ApiClient @Inject constructor(
 
     private fun requireBase(): HttpUrl = baseUrl ?: throw ApiException("Not signed in")
 
-    private fun parseServerUrl(server: String): HttpUrl {
-        var text = server.trim().trimEnd('/')
-        if (!text.startsWith("http://", true) && !text.startsWith("https://", true)) text = "https://$text"
-        return text.toHttpUrlOrNull() ?: throw ApiException("Invalid server address")
-    }
+    private fun url(pathAndQuery: String): HttpUrl = requireBase().resolve(pathAndQuery)!!
 
     private fun ensureSuccess(res: Response) {
         if (res.isSuccessful) return
@@ -78,7 +133,14 @@ class ApiClient @Inject constructor(
         throw ApiException(serverMessage?.takeIf { it.isNotBlank() } ?: "Request failed (${res.code})", res.code)
     }
 
-    private companion object {
-        val JSON = "application/json; charset=utf-8".toMediaType()
+    companion object {
+        private val JSON = "application/json; charset=utf-8".toMediaType()
+
+        /** "example.com" → https://example.com; trailing slashes dropped. Throws on nonsense. */
+        fun parseServerUrl(server: String): HttpUrl {
+            var text = server.trim().trimEnd('/')
+            if (!text.startsWith("http://", true) && !text.startsWith("https://", true)) text = "https://$text"
+            return text.toHttpUrlOrNull() ?: throw ApiException("Invalid server address")
+        }
     }
 }
