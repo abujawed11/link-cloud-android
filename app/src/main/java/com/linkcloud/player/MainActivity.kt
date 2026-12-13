@@ -2,6 +2,7 @@ package com.linkcloud.player
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -25,6 +26,23 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         onUserLeave?.invoke()
+    }
+
+    /**
+     * Set by the player screen: the volume buttons change the volume with the
+     * player's own indicator instead of Android's panel. Returns false to
+     * leave a key to Android (e.g. in picture-in-picture).
+     */
+    var onVolumeKey: ((up: Boolean) -> Boolean)? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val up = when (keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> true
+            KeyEvent.KEYCODE_VOLUME_DOWN -> false
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        // Held down: Android repeats onKeyDown, so the volume keeps moving.
+        return onVolumeKey?.invoke(up) == true || super.onKeyDown(keyCode, event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -1,5 +1,15 @@
 package com.linkcloud.player.ui.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.rememberUpdatedState
+import com.linkcloud.player.MainActivity
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.filled.BrightnessHigh
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -37,7 +47,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Lock
@@ -67,7 +76,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -97,6 +105,13 @@ enum class PlayerSheet { None, Tracks, Speed, Aspect, More }
 
 /** What a drag on the video is doing. */
 private enum class DragMode { None, Seek, Volume, Brightness }
+
+private enum class LevelKind { Volume, Brightness }
+
+/** How long the volume / brightness bar stays after the last change. */
+private const val LEVEL_HIDE_MS = 900L
+
+private fun isInPip(activity: Activity?): Boolean = activity?.isInPictureInPictureMode == true
 
 /**
  * The player: full-screen video (LibVLC), a Compose controls overlay and
@@ -136,11 +151,48 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
     var scrubStart by remember { mutableLongStateOf(0L) }
 
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    // Volume / brightness indicator: a bar on the side being swiped (volume
+    // right, brightness left), also shown for the volume buttons. Fades out
+    // shortly after the finger lifts or the button is released.
+    var levelKind by remember { mutableStateOf(LevelKind.Volume) }
+    var levelShown by remember { mutableStateOf(false) }
+    var levelValue by remember { mutableFloatStateOf(0f) }
+    var levelTouch by remember { mutableIntStateOf(0) }
+    fun volumeLevel(): Float =
+        audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    LaunchedEffect(levelTouch, dragMode) {
+        if (levelShown && dragMode == DragMode.None) {
+            delay(LEVEL_HIDE_MS)
+            levelShown = false
+        }
+    }
     val pickSubtitles = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.addSubtitleFile(uri) { message -> scope.launch { snackbar.showSnackbar(message) } }
     }
 
     PlayerWindowEffect(activity, landscape = landscape, keepScreenOn = ui.playingOrHeld)
+    val inPipNow by rememberUpdatedState(isInPip(activity))
+    DisposableEffect(activity) {
+        val main = activity as? MainActivity
+        main?.onVolumeKey = { up ->
+            if (inPipNow) {
+                false // the small window can't show the bar: Android's panel
+            } else {
+                audio.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                    0, // no FLAG_SHOW_UI: our own indicator instead
+                )
+                levelKind = LevelKind.Volume
+                levelValue = volumeLevel()
+                levelShown = true
+                levelTouch++
+                true
+            }
+        }
+        onDispose { main?.onVolumeKey = null }
+    }
     val inPip = rememberPictureInPicture(ui.vlc.playing, ui.vlc.videoWidth, ui.vlc.videoHeight) { control ->
         when (control) {
             PipControl.Rewind -> vm.skip(-SKIP_SECONDS * 1000L)
@@ -276,12 +328,17 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                                             DragMode.Seek
                                         }
                                         start.x > size.width / 2 -> {
-                                            dragLevel = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
-                                                audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                            dragLevel = volumeLevel()
+                                            levelKind = LevelKind.Volume
+                                            levelValue = dragLevel
+                                            levelShown = true
                                             DragMode.Volume
                                         }
                                         else -> {
                                             dragLevel = currentBrightness(activity)
+                                            levelKind = LevelKind.Brightness
+                                            levelValue = dragLevel
+                                            levelShown = true
                                             DragMode.Brightness
                                         }
                                     }
@@ -297,10 +354,12 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                                         dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0f, 1f)
                                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                         audio.setStreamVolume(AudioManager.STREAM_MUSIC, (dragLevel * max).roundToInt(), 0)
+                                        levelValue = volumeLevel() // the real step (phones have ~15-25)
                                     }
                                     DragMode.Brightness -> {
                                         dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0.01f, 1f)
                                         setBrightness(activity, dragLevel)
+                                        levelValue = dragLevel
                                     }
                                     DragMode.None -> Unit
                                 }
@@ -344,9 +403,19 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                         fontSize = 15.sp,
                     )
                 }
-                DragMode.Volume -> LevelBadge(Icons.AutoMirrored.Filled.VolumeUp, "Volume", dragLevel)
-                DragMode.Brightness -> LevelBadge(Icons.Default.Brightness6, "Brightness", dragLevel)
-                DragMode.None -> Unit
+                DragMode.Volume, DragMode.Brightness, DragMode.None -> Unit
+            }
+
+            // The volume / brightness bar, on the side it belongs to.
+            AnimatedVisibility(
+                visible = levelShown && !inPip,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(if (levelKind == LevelKind.Volume) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 40.dp),
+            ) {
+                LevelBar(levelKind, levelValue)
             }
 
             if (ui.settings.holdingFast) {
@@ -522,19 +591,45 @@ private fun CenterBadge(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun LevelBadge(icon: ImageVector, label: String, level: Float) {
-    CenterBadge {
-        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(32.dp))
+private fun LevelBar(kind: LevelKind, level: Float) {
+    val shown by animateFloatAsState(level.coerceIn(0f, 1f), animationSpec = tween(90), label = "level")
+    val icon = when (kind) {
+        LevelKind.Volume -> when {
+            level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
+            level < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+            else -> Icons.AutoMirrored.Filled.VolumeUp
+        }
+        LevelKind.Brightness -> when {
+            level < 0.34f -> Icons.Default.BrightnessLow
+            level < 0.67f -> Icons.Default.BrightnessMedium
+            else -> Icons.Default.BrightnessHigh
+        }
+    }
+    Column(
+        Modifier
+            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
+            .padding(horizontal = 10.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("${(level * 100).roundToInt()}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        // Fills from the bottom, like the level itself.
         Box(
             Modifier
-                .padding(top = 10.dp)
-                .width(140.dp)
-                .height(4.dp)
-                .background(Color.White.copy(alpha = 0.3f), CircleShape),
+                .padding(vertical = 10.dp)
+                .width(8.dp)
+                .height(150.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.25f)),
+            contentAlignment = Alignment.BottomCenter,
         ) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(level.coerceIn(0f, 1f)).background(Color.White, CircleShape))
+            Box(Modifier.fillMaxWidth().fillMaxHeight(shown).background(Color.White))
         }
-        Text("${(level * 100).roundToInt()}%", color = Color.White, modifier = Modifier.padding(top = 8.dp))
+        Icon(
+            icon,
+            contentDescription = if (kind == LevelKind.Volume) "Volume" else "Brightness",
+            tint = Color.White,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 
