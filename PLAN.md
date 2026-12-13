@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Player gesture work in progress (see "In progress") · Created 2026-12-13 · Updated 2026-12-13
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -18,6 +18,17 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
 | **Overall** | | **21 / 33 (~64 %)** |
+
+### In progress (continue here)
+
+Player gesture work, started 2026-12-13 between Phases 5 and 6:
+- [ ] **Volume / brightness indicator** *(code done, committed in 801f7d9 "volume seek view change"; check on the phone)*: a tall bar on the side being swiped (volume right, brightness left) with the level, an icon that follows it, and a fade-out about a second after the finger lifts. The phone's volume buttons on the player screen show the same bar instead of Android's panel (`MainActivity.onVolumeKey`); in picture-in-picture Android's panel stays. The code is in `ui/player/PlayerScreen.kt` (`LevelBar`, `LevelKind`).
+- [ ] **Volume boost up to 200 %** *(not started, waiting for a decision)*: a real gain, from LibVLC's `MediaPlayer.setVolume(0..200)`, which scales the decoded audio, not just the number shown. Proposed:
+  - swiping up past 100 % continues into a boost zone, with the bar turning red;
+  - the boost resets to 100 % for each new video;
+  - loud scenes can distort (clipping), which is why the switch below is proposed too.
+- [ ] **"Night mode / boost dialogue" switch** in the player's More sheet *(not started, waiting for a decision)*: a compressor (Android `LoudnessEnhancer` or VLC's compressor filter) that raises quiet parts more than loud ones.
+- Still to decide: the boost, the night-mode switch, or both.
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,
