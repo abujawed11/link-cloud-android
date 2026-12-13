@@ -3,14 +3,23 @@ package com.linkcloud.player.ui.home
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.linkcloud.player.data.api.ApiClient
+import com.linkcloud.player.data.api.ApiException
+import com.linkcloud.player.data.api.ShareLink
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.LibraryOrdering
 import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.library.LibrarySort
+import com.linkcloud.player.data.progress.ProgressSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +28,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import javax.inject.Inject
 
 data class HomeUi(
@@ -36,24 +46,46 @@ data class HomeUi(
     /** "My Library": every file (or the search results), sorted. */
     val grid: List<LibraryCard> = emptyList(),
     val totalCount: Int = 0,
+    /** Multi-select: the chosen files (empty = not selecting). */
+    val selection: Set<Int> = emptySet(),
 ) {
     val searching: Boolean get() = query.isNotBlank()
+    val selecting: Boolean get() = selection.isNotEmpty()
 }
+
+/** One-off things for the screen to show or do. */
+sealed interface HomeEvent {
+    /** A snackbar; [undoTrash] = ids to restore if the user taps Undo. */
+    data class Message(val text: String, val undoTrash: List<Int>? = null) : HomeEvent
+
+    /** Open the Android share sheet. */
+    data class Share(val subject: String, val text: String) : HomeEvent
+}
+
+/** The details sheet's share links: null while loading. */
+data class SharesUi(val fileId: Int = 0, val links: List<ShareLink>? = null, val error: String? = null)
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @ApplicationContext context: Context,
     private val auth: AuthRepository,
     private val library: LibraryRepository,
+    private val sync: ProgressSync,
+    private val api: ApiClient,
 ) : ViewModel() {
     private val prefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
     private val query = MutableStateFlow("")
     private val sort = MutableStateFlow(LibrarySort.RecentlyAdded)
+    private val selection = MutableStateFlow<Set<Int>>(emptySet())
+    private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
+    private val _shares = MutableStateFlow(SharesUi())
+    val shares: StateFlow<SharesUi> = _shares.asStateFlow()
 
     /** For the account button's initial and menu. */
     val accountEmail: String? = auth.account?.email
 
-    val ui: StateFlow<HomeUi> = combine(library.state, query, sort) { lib, q, s ->
+    val ui: StateFlow<HomeUi> = combine(library.state, query, sort, selection) { lib, q, s, selected ->
         val searching = q.isNotBlank()
         val continueWatching = LibraryOrdering.continueWatching(lib.cards)
         HomeUi(
@@ -68,6 +100,8 @@ class HomeViewModel @Inject constructor(
             favorites = if (searching) emptyList() else LibraryOrdering.favorites(lib.cards),
             grid = LibraryOrdering.sort(lib.cards.filter { it.matches(q) }, s),
             totalCount = lib.cards.size,
+            // A file deleted meanwhile (here or on another device) drops out of the selection.
+            selection = if (selected.isEmpty()) selected else selected.intersect(lib.cards.mapTo(HashSet()) { it.id }),
         )
     }
         .flowOn(Dispatchers.Default)
@@ -101,6 +135,141 @@ class HomeViewModel @Inject constructor(
     fun onScreenStarted() {
         val state = library.state.value
         if (state.refreshedAt > 0 && !state.refreshing && System.currentTimeMillis() - state.refreshedAt > 60_000) refresh()
+    }
+
+    // ───────────────────────── Card actions ─────────────────────────
+
+    fun toggleFavorite(card: LibraryCard) {
+        sync.setFavorite(card.id, !card.isFavorite)
+        message(if (card.isFavorite) "Removed from My List" else "Added to My List")
+    }
+
+    fun setWatched(card: LibraryCard, watched: Boolean) {
+        sync.setWatched(card.id, watched)
+        message(if (watched) "Marked as watched" else "Marked as unwatched")
+    }
+
+    fun removeFromContinueWatching(card: LibraryCard) {
+        sync.clearProgress(card.id)
+        message("Removed from Continue Watching")
+    }
+
+    /** [name] null or blank = back to the original name. */
+    fun rename(card: LibraryCard, name: String?) = launchAction("Rename failed") {
+        library.rename(card.id, name)
+        message(if (name.isNullOrBlank()) "Name reset" else "Renamed")
+    }
+
+    /** To the Trash, with Undo. */
+    fun trash(ids: Collection<Int>) = launchAction("Delete failed") {
+        val moved = library.trash(ids)
+        selection.value = emptySet()
+        if (moved.isNotEmpty()) {
+            _events.emit(
+                HomeEvent.Message(if (moved.size == 1) "Moved to Trash" else "${moved.size} items moved to Trash", undoTrash = moved),
+            )
+        }
+    }
+
+    fun undoTrash(ids: List<Int>) = launchAction("Restore failed") {
+        library.restore(ids)
+    }
+
+    // ───────────────────────── Multi-select ─────────────────────────
+
+    fun toggleSelected(card: LibraryCard) {
+        selection.value = selection.value.let { if (card.id in it) it - card.id else it + card.id }
+    }
+
+    /** Everything in the grid as shown (the search results while searching). */
+    fun selectAll() {
+        selection.value = ui.value.grid.mapTo(HashSet()) { it.id }
+    }
+
+    fun clearSelection() {
+        selection.value = emptySet()
+    }
+
+    /** Adds the selection to My List; if all of it is already there, removes it. */
+    fun favoriteSelected() {
+        val cards = selectedCards()
+        val add = cards.any { !it.isFavorite }
+        cards.forEach { sync.setFavorite(it.id, add) }
+        selection.value = emptySet()
+        message(if (add) "Added ${cards.size} to My List" else "Removed ${cards.size} from My List")
+    }
+
+    /** Marks the selection watched; if all of it is already watched, unwatched. */
+    fun watchedSelected() {
+        val cards = selectedCards()
+        val watched = cards.any { !it.isWatched }
+        cards.forEach { sync.setWatched(it.id, watched) }
+        selection.value = emptySet()
+        message(if (watched) "Marked ${cards.size} as watched" else "Marked ${cards.size} as unwatched")
+    }
+
+    fun trashSelected() = trash(selection.value)
+
+    private fun selectedCards(): List<LibraryCard> {
+        val ids = selection.value
+        return library.state.value.cards.filter { it.id in ids }
+    }
+
+    // ───────────────────────── Share links ─────────────────────────
+
+    /** For the details sheet. */
+    fun loadShares(fileId: Int) {
+        _shares.value = SharesUi(fileId)
+        viewModelScope.launch {
+            _shares.value = try {
+                SharesUi(fileId, auth.authorized { api.getShares(fileId) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SharesUi(fileId, emptyList(), errorText(e))
+            }
+        }
+    }
+
+    fun revokeShare(link: ShareLink) = launchAction("Revoke failed") {
+        auth.authorized { api.revokeShare(link.id) }
+        _shares.value.let { if (it.fileId == link.fileId) _shares.value = it.copy(links = it.links?.filter { l -> l.id != link.id }) }
+        message("Link revoked")
+    }
+
+    /** Makes a link and opens the share sheet with it. */
+    fun createShare(card: LibraryCard, expiresInSeconds: Long, allowDownload: Boolean) = launchAction("Couldn't create the link") {
+        val link = auth.authorized { api.createShare(card.id, expiresInSeconds, allowDownload) }
+        val url = link.url ?: throw ApiException("The server returned no link")
+        val text = buildString {
+            append(card.displayTitle).append('\n').append(url)
+            link.downloadUrl?.let { append("\nDownload: ").append(it) }
+        }
+        _events.emit(HomeEvent.Share(card.displayTitle, text))
+        if (_shares.value.fileId == card.id) loadShares(card.id)
+    }
+
+    private fun message(text: String) {
+        _events.tryEmit(HomeEvent.Message(text))
+    }
+
+    /** Runs a server action; a failure becomes a snackbar ("[what]: why"). */
+    private fun launchAction(what: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.emit(HomeEvent.Message("$what: ${errorText(e)}"))
+            }
+        }
+    }
+
+    private fun errorText(e: Exception): String = when (e) {
+        is ApiException -> e.message ?: "Server error"
+        is IOException -> "Can't reach the server"
+        else -> e.message ?: e.javaClass.simpleName
     }
 
     fun signOut() {

@@ -415,6 +415,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                         controlsVisible = false
                     },
                     onOpenSheet = { sheet = it },
+                    preview = vm.storyboard,
                 )
             }
 

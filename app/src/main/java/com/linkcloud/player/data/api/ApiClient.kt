@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -141,6 +143,115 @@ class ApiClient @Inject constructor(
         }
     }
 
+    // ───────── Rename / Trash ─────────
+
+    /** Sets the shown name; null (or the original name) resets it. Returns the updated file. */
+    suspend fun rename(fileId: Int, displayName: String?): FileItem = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("display_name", displayName) }
+        send(Request.Builder().url(url("/api/files/$fileId")).patch(body.toString().toRequestBody(JSON))) {
+            json.decodeFromString(FileEnvelope.serializer(), it).file
+        }
+    }
+
+    /** Moves to the Trash, or with [permanent] deletes for good. */
+    suspend fun deleteFile(fileId: Int, permanent: Boolean = false) = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/files/$fileId" + if (permanent) "?permanent=1" else "")).delete()) { }
+    }
+
+    suspend fun getTrash(): TrashList = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/files/trash"))) {
+            val envelope = json.decodeFromString(TrashEnvelope.serializer(), it)
+            TrashList(envelope.files, envelope.retentionDays)
+        }
+    }
+
+    suspend fun restore(fileId: Int): FileItem = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/files/$fileId/restore")).post(EMPTY)) {
+            json.decodeFromString(FileEnvelope.serializer(), it).file
+        }
+    }
+
+    suspend fun emptyTrash() = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/files/trash")).delete()) { }
+    }
+
+    /** [action] = "trash" | "restore" | "delete". Returns the ids actually changed. */
+    suspend fun bulk(action: String, ids: Collection<Int>): List<Int> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            put("ids", kotlinx.serialization.json.JsonArray(ids.distinct().map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
+        send(Request.Builder().url(url("/api/files/bulk")).post(body.toString().toRequestBody(JSON))) {
+            json.decodeFromString(BulkEnvelope.serializer(), it).ids
+        }
+    }
+
+    // ───────── Share links ─────────
+
+    suspend fun createShare(fileId: Int, expiresInSeconds: Long, allowDownload: Boolean): ShareLink = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("expires_in", expiresInSeconds)
+            put("allow_download", allowDownload)
+        }
+        send(Request.Builder().url(url("/api/files/$fileId/share")).post(body.toString().toRequestBody(JSON))) {
+            json.decodeFromString(ShareLink.serializer(), it)
+        }
+    }
+
+    /** The file's links that still work (no tokens: those are only shown when a link is made). */
+    suspend fun getShares(fileId: Int): List<ShareLink> = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/shares?file_id=$fileId"))) {
+            json.decodeFromString(SharesEnvelope.serializer(), it).shares
+        }
+    }
+
+    suspend fun revokeShare(shareId: Int) = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/shares/$shareId")).delete()) { }
+    }
+
+    // ───────── Seek-bar previews ─────────
+
+    /** The storyboard's index, or null when the video has none (yet). */
+    suspend fun storyboardManifest(fileId: Int): StoryboardManifest? = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(url("/api/files/$fileId/storyboard")).build()).execute().use { res ->
+            if (res.code == 404) return@use null
+            ensureSuccess(res)
+            json.decodeFromString(StoryboardManifest.serializer(), res.body.string())
+        }
+    }
+
+    /** One sprite sheet (JPEG bytes). */
+    suspend fun storyboardSheet(fileId: Int, sheet: Int): ByteArray = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(url("/api/files/$fileId/storyboard/$sheet.jpg")).build()).execute().use { res ->
+            ensureSuccess(res)
+            res.body.bytes()
+        }
+    }
+
+    // ───────── Live updates (SSE) ─────────
+
+    /**
+     * Server-Sent Events, GET /api/jobs/events. A read timeout of 60 s is the
+     * watchdog: the server pings every 25 s, so a minute of silence is a dead
+     * connection (sleep, a Wi-Fi change) that would otherwise never error.
+     */
+    private val eventsHttp: OkHttpClient by lazy { http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build() }
+
+    fun newEventsCall(): Call = eventsHttp.newCall(
+        Request.Builder()
+            .url(url("/api/jobs/events"))
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .build(),
+    )
+
+    /** Runs [call] (blocking); the caller reads and closes the response. Throws [ApiException] on an error answer. */
+    fun openEvents(call: Call): Response {
+        val res = call.execute()
+        if (!res.isSuccessful) res.use { ensureSuccess(it) }
+        return res
+    }
+
     /**
      * The thumbnail's URL, or null when the file has none. `v` names this exact
      * version, so the image can be cached for good and a regenerated thumbnail
@@ -169,6 +280,12 @@ class ApiClient @Inject constructor(
         return builder.build().toString()
     }
 
+    private inline fun <T> send(builder: Request.Builder, read: (String) -> T): T =
+        http.newCall(builder.build()).execute().use { res ->
+            ensureSuccess(res)
+            read(res.body.string())
+        }
+
     private fun requireBase(): HttpUrl = baseUrl ?: throw ApiException("Not signed in")
 
     private fun url(pathAndQuery: String): HttpUrl = requireBase().resolve(pathAndQuery)!!
@@ -183,6 +300,7 @@ class ApiClient @Inject constructor(
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private val EMPTY = ByteArray(0).toRequestBody()
 
         /** "example.com" → https://example.com; trailing slashes dropped. Throws on nonsense. */
         fun parseServerUrl(server: String): HttpUrl {

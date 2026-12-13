@@ -24,6 +24,7 @@ import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.progress.ProgressSync
 import com.linkcloud.player.player.MediaIntegration
 import com.linkcloud.player.player.PlayerEngine
+import com.linkcloud.player.player.StoryboardPreview
 import com.linkcloud.player.player.VideoScale
 import com.linkcloud.player.player.VlcEvent
 import com.linkcloud.player.player.VlcPlayer
@@ -112,6 +113,9 @@ class PlayerViewModel @Inject constructor(
 
     private val route: PlayerRoute = savedStateHandle.toRoute()
     val fileId: Int get() = route.fileId
+
+    /** Pictures over the seek bar while dragging (PLAN.md Phase 5). */
+    val storyboard = StoryboardPreview(api, auth, route.fileId, viewModelScope)
 
     private val vlcState = MutableStateFlow(VlcState())
     private val settings = MutableStateFlow(PlayerSettings())
@@ -205,6 +209,7 @@ class PlayerViewModel @Inject constructor(
         audioManager.registerAudioDeviceCallback(audioDevices, Handler(Looper.getMainLooper()))
         media = MediaIntegration(context, mediaListener())
         loadArtwork()
+        storyboard.load()
         viewModelScope.launch {
             try {
                 val vlc = engine.get()

@@ -2,6 +2,7 @@ package com.linkcloud.player.ui.player
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -52,12 +53,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linkcloud.player.player.StoryboardPreview
 import com.linkcloud.player.ui.common.formatTime
 import com.linkcloud.player.ui.theme.Accent
 
@@ -79,6 +83,7 @@ fun PlayerControls(
     onRotate: () -> Unit,
     onLock: () -> Unit,
     onOpenSheet: (PlayerSheet) -> Unit,
+    preview: StoryboardPreview? = null,
 ) {
     Box(
         Modifier
@@ -141,7 +146,7 @@ fun PlayerControls(
 
         // ───── Bottom: seek bar + buttons ─────
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-            SeekBar(ui, showRemaining, onSeek, onScrubbing, onToggleRemaining)
+            SeekBar(ui, showRemaining, onSeek, onScrubbing, onToggleRemaining, preview)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // Upright phone: icon over a short label; wider: icon and label side by side.
                 val compact = maxWidth < 560.dp
@@ -178,6 +183,7 @@ private fun SeekBar(
     onSeek: (Long) -> Unit,
     onScrubbing: () -> Unit,
     onToggleRemaining: () -> Unit,
+    preview: StoryboardPreview?,
 ) {
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     val length = ui.vlc.lengthMs
@@ -185,19 +191,62 @@ private fun SeekBar(
     val fraction = dragFraction ?: if (length > 0) (time.toFloat() / length).coerceIn(0f, 1f) else 0f
     val shownTime = dragFraction?.let { (it * length).toLong() } ?: time
 
-    Box(Modifier.fillMaxWidth()) {
-        // The time being dragged to, big, above the bar.
-        dragFraction?.let {
-            Text(
-                formatTime(shownTime),
-                color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-            )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // While dragging: the picture at that point (when the video has a
+        // storyboard), following the finger, with the time under it.
+        dragFraction?.let { f ->
+            val pictures = preview
+            val tile = pictures?.tileSize
+            if (pictures != null && tile != null) {
+                val boxWidth = 176.dp
+                val boxHeight = boxWidth * tile.height.toFloat() / tile.width.toFloat()
+                // Centred over the thumb (the track starts after the 64 dp time label), kept on screen.
+                val trackWidth = maxWidth - 64.dp - 72.dp
+                val x = (64.dp + trackWidth * f - boxWidth / 2).coerceIn(0.dp, (maxWidth - boxWidth).coerceAtLeast(0.dp))
+                Column(Modifier.padding(start = x, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val frame = pictures.frameAt(shownTime)
+                    Canvas(
+                        Modifier
+                            .width(boxWidth)
+                            .height(boxHeight)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(6.dp)),
+                    ) {
+                        if (frame != null) {
+                            drawImage(
+                                frame.sheet,
+                                srcOffset = frame.offset,
+                                srcSize = frame.size,
+                                dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                                filterQuality = FilterQuality.Low,
+                            )
+                        }
+                    }
+                    Text(
+                        formatTime(shownTime),
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            } else {
+                // No storyboard: the time being dragged to, big, above the bar.
+                Text(
+                    formatTime(shownTime),
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {

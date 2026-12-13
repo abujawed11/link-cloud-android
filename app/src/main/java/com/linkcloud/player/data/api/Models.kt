@@ -64,6 +64,9 @@ data class FileItem(
     @SerialName("storyboard_status") val storyboardStatus: String = "none",
     /** Watch state, when listed with `?include=state` (null = never played or marked). */
     val state: FileState? = null,
+    /** In the Trash: when it was deleted, and when the server deletes it for good. */
+    @SerialName("deleted_at") val deletedAt: String? = null,
+    @SerialName("purge_at") val purgeAt: String? = null,
 ) {
     val hasDisplayName: Boolean get() = !displayName.isNullOrBlank()
 
@@ -75,6 +78,60 @@ data class FileItem(
         get() = mimeType.isNullOrEmpty() || isVideo || isAudio || mimeType == "application/octet-stream"
 }
 
+/** A share link (port of the Windows app's Models/ShareLink.cs). */
+@Serializable
+data class ShareLink(
+    val id: Int,
+    @SerialName("file_id") val fileId: Int = 0,
+    @SerialName("allow_download") val allowDownload: Boolean = false,
+    /** null = never expires. */
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val hits: Int = 0,
+    @SerialName("created_at") val createdAt: String? = null,
+    /** Only when the link is created: the server keeps just a hash of the token. */
+    val url: String? = null,
+    @SerialName("download_url") val downloadUrl: String? = null,
+)
+
+/** The Trash and how long the server keeps things in it. */
+data class TrashList(val files: List<FileItem>, val retentionDays: Int)
+
+/** A seek-bar preview's index.json (docs/seek-preview-thumbnails.md): tiles of [tileWidth]×[tileHeight] in sprite sheets. */
+@Serializable
+data class StoryboardManifest(
+    val version: Int = 0,
+    val intervalSec: Double = 0.0,
+    val tileWidth: Int = 0,
+    val tileHeight: Int = 0,
+    val columns: Int = 0,
+    val rows: Int = 0,
+    val count: Int = 0,
+    val durationSec: Double = 0.0,
+    val sheets: Int = 0,
+) {
+    val isValid: Boolean
+        get() = intervalSec > 0 && tileWidth > 0 && tileHeight > 0 && columns > 0 && rows > 0 && count > 0 && sheets > 0
+
+    /** Frame index for a time, clamped to the frames that exist. */
+    fun indexAt(ms: Long): Int = kotlin.math.floor(ms / 1000.0 / intervalSec).toInt().coerceIn(0, count - 1)
+
+    fun sheetOf(index: Int): Int = index / (columns * rows)
+
+    /** The tile's top-left pixel inside its sheet. */
+    fun tileX(index: Int): Int = index % (columns * rows) % columns * tileWidth
+    fun tileY(index: Int): Int = index % (columns * rows) / columns * tileHeight
+}
+
+/** A `library` live event: files added, changed or removed (on any device, or by this app). */
+@Serializable
+data class LibraryEvent(
+    /** added | updated | removed */
+    val type: String = "",
+    @SerialName("file_ids") val fileIds: List<Int> = emptyList(),
+    /** download | hls | upload | restore | rename | trash | delete */
+    val reason: String? = null,
+)
+
 @Serializable
 internal data class LoginRequest(val email: String, val password: String)
 
@@ -83,6 +140,21 @@ internal data class UserEnvelope(val user: User)
 
 @Serializable
 internal data class FilesEnvelope(val files: List<FileItem> = emptyList())
+
+@Serializable
+internal data class FileEnvelope(val file: FileItem)
+
+@Serializable
+internal data class TrashEnvelope(
+    val files: List<FileItem> = emptyList(),
+    @SerialName("retention_days") val retentionDays: Int = 30,
+)
+
+@Serializable
+internal data class BulkEnvelope(val ids: List<Int> = emptyList())
+
+@Serializable
+internal data class SharesEnvelope(val shares: List<ShareLink> = emptyList())
 
 @Serializable
 internal data class StateEnvelope(val state: FileState? = null)

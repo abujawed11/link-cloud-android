@@ -4,6 +4,7 @@ import com.linkcloud.player.core.log.AppLog
 import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.api.ApiException
 import com.linkcloud.player.data.api.FileItem
+import com.linkcloud.player.data.api.LibraryEvent
 import com.linkcloud.player.data.auth.Account
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.db.LibraryDao
@@ -128,6 +129,71 @@ class LibraryRepository @Inject constructor(
     }
 
     fun find(fileId: Int): LibraryCard? = _state.value.cards.firstOrNull { it.id == fileId }
+
+    // ───────────────────────── Actions (PLAN.md section 7) ─────────────────────────
+    // Each calls the server first, then changes the list at once (the live
+    // event that follows finds it already done). Errors are thrown to the
+    // screen, which shows them.
+
+    /** New shown name; null or blank resets to the original. */
+    suspend fun rename(fileId: Int, name: String?) {
+        val file = auth.authorized { api.rename(fileId, name?.trim()?.takeIf { it.isNotEmpty() }) }
+        upsert(listOf(file), removed = emptySet())
+    }
+
+    /** To the Trash. Returns the ids the server actually moved (for Undo). */
+    suspend fun trash(ids: Collection<Int>): List<Int> {
+        val moved = if (ids.size == 1) {
+            auth.authorized { api.deleteFile(ids.first()) }
+            listOf(ids.first())
+        } else {
+            auth.authorized { api.bulk("trash", ids) }
+        }
+        upsert(emptyList(), removed = moved.toSet())
+        return moved
+    }
+
+    /** Back from the Trash (Undo, or the Trash screen). */
+    suspend fun restore(ids: Collection<Int>) {
+        val restored = if (ids.size == 1) {
+            listOf(auth.authorized { api.restore(ids.first()) })
+        } else {
+            val done = auth.authorized { api.bulk("restore", ids) }
+            if (done.isEmpty()) emptyList() else auth.authorized { api.getFiles(done) }
+        }
+        upsert(restored, removed = emptySet())
+    }
+
+    /**
+     * A live event: re-reads just those files. An id the server no longer
+     * lists is gone or in the Trash. Several events close together arrive as
+     * one call (see LiveEvents).
+     */
+    suspend fun applyLiveEvent(events: List<LibraryEvent>) {
+        val removed = events.filter { it.type == "removed" }.flatMap { it.fileIds }.toSet()
+        val changed = events.filter { it.type != "removed" }.flatMap { it.fileIds }.toSet() - removed
+        val fetched = if (changed.isEmpty()) emptyList() else auth.authorized { api.getFiles(changed) }
+        val missing = changed - fetched.map { it.id }.toSet()
+        upsert(fetched, removed + missing)
+        AppLog.write(
+            "live.log",
+            "library: ${fetched.size} updated, ${(removed + missing).size} removed (${events.mapNotNull { it.reason }.distinct().joinToString()})",
+        )
+    }
+
+    /** Puts [changed] in the list (replacing or adding), drops [removed], saves the snapshot. */
+    private suspend fun upsert(changed: List<FileItem>, removed: Set<Int>) = refreshLock.withLock {
+        val account = auth.account ?: return@withLock
+        if (changed.isEmpty() && removed.isEmpty()) return@withLock
+        val byId = changed.associateBy { it.id }
+        val kept = files.filter { it.id !in removed && it.id !in byId }
+        val updated = kept + changed.filter { it.id !in removed }
+        if (updated == files) return@withLock
+        files = updated
+        sync.load(changed, replaceAll = false)
+        _state.update { it.copy(cards = toCards(updated), loaded = true) }
+        saveSnapshot(account, updated)
+    }
 
     /** Sign out: forget every account's snapshot. */
     suspend fun clear() {

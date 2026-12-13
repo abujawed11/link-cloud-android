@@ -2,7 +2,9 @@ package com.linkcloud.player.ui.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,15 +31,21 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -49,8 +57,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -63,6 +73,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +85,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -107,8 +120,19 @@ private const val CONTINUE_PREVIEW = 3
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel = hiltViewModel()) {
+fun HomeScreen(
+    onPlay: (LibraryCard, startMs: Long) -> Unit,
+    onOpenTrash: () -> Unit,
+    vm: HomeViewModel = hiltViewModel(),
+) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val shares by vm.shares.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    // Card actions (long-press) and the sheets / dialogs they open.
+    var actionsFor by remember { mutableStateOf<LibraryCard?>(null) }
+    var detailsFor by remember { mutableStateOf<LibraryCard?>(null) }
+    var renameFor by remember { mutableStateOf<LibraryCard?>(null) }
+    var shareFor by remember { mutableStateOf<LibraryCard?>(null) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showAllContinue by rememberSaveable { mutableStateOf(false) }
     var resumeFor by remember { mutableStateOf<LibraryCard?>(null) }
@@ -128,7 +152,32 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
         searchOpen = false
         vm.setQuery("")
     }
-    BackHandler(enabled = searchOpen) { closeSearch() }
+    BackHandler(enabled = searchOpen && !ui.selecting) { closeSearch() }
+    BackHandler(enabled = ui.selecting) { vm.clearSelection() }
+
+    // Snackbars (with Undo after a delete) and the share sheet.
+    LaunchedEffect(Unit) {
+        vm.events.collect { event ->
+            when (event) {
+                is HomeEvent.Message -> scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    val result = snackbar.showSnackbar(
+                        event.text,
+                        actionLabel = if (event.undoTrash != null) "Undo" else null,
+                        duration = if (event.undoTrash != null) SnackbarDuration.Long else SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) event.undoTrash?.let(vm::undoTrash)
+                }
+                is HomeEvent.Share -> {
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, event.subject)
+                        .putExtra(Intent.EXTRA_TEXT, event.text)
+                    context.startActivity(Intent.createChooser(send, "Share link"))
+                }
+            }
+        }
+    }
 
     fun play(card: LibraryCard, startMs: Long) {
         if (card.file.isPlayable) onPlay(card, startMs)
@@ -137,6 +186,10 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
     val playFromResume: (LibraryCard) -> Unit = { card -> play(card, if (card.isResumable) card.positionMs else 0L) }
     // A card with a resume point asks first: "Resume from 42:10" / "Start over".
     val openCard: (LibraryCard) -> Unit = { card -> if (card.isResumable && card.file.isPlayable) resumeFor = card else play(card, 0L) }
+    // While selecting, a tap (or long-press) adds or removes a card instead.
+    val onCardClick: (LibraryCard) -> Unit = { card -> if (ui.selecting) vm.toggleSelected(card) else openCard(card) }
+    val onCardLongClick: (LibraryCard) -> Unit = { card -> if (ui.selecting) vm.toggleSelected(card) else actionsFor = card }
+    val continueClick: (LibraryCard) -> Unit = { card -> if (ui.selecting) vm.toggleSelected(card) else playFromResume(card) }
 
     val showHero = ui.hero != null && !searchOpen
     // Solid top bar once the hero has scrolled away (or when there is no hero).
@@ -144,7 +197,7 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
     val scrolled by remember {
         derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > with(density) { 120.dp.toPx() } }
     }
-    val barAlpha by animateFloatAsState(if (!showHero || scrolled || searchOpen) 1f else 0f, label = "topBar")
+    val barAlpha by animateFloatAsState(if (!showHero || scrolled || searchOpen || ui.selecting) 1f else 0f, label = "topBar")
 
     Box(Modifier.fillMaxSize().background(Background)) {
         PullToRefreshBox(
@@ -199,7 +252,14 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                         fullWidth("continue-title") { SectionTitle("Continue Watching") }
                         shown.forEach { card ->
                             fullWidth("continue-${card.id}") {
-                                ContinueTile(card, onClick = { playFromResume(card) }, modifier = Modifier.fillMaxWidth())
+                                Selectable(card.id in ui.selection) {
+                                    ContinueTile(
+                                        card,
+                                        onClick = { continueClick(card) },
+                                        onLongClick = { onCardLongClick(card) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                         if (all.size > CONTINUE_PREVIEW) {
@@ -218,7 +278,14 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                         fullWidth("favorites") {
                             Section("My List") {
                                 items(ui.favorites, key = { it.id }) {
-                                    VideoCard(it, onClick = { openCard(it) }, modifier = Modifier.width(200.dp))
+                                    Selectable(it.id in ui.selection) {
+                                        VideoCard(
+                                            it,
+                                            onClick = { onCardClick(it) },
+                                            onLongClick = { onCardLongClick(it) },
+                                            modifier = Modifier.width(200.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -242,7 +309,11 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                             )
                         }
                     }
-                    items(ui.grid, key = { it.id }) { card -> VideoCard(card, onClick = { openCard(card) }) }
+                    items(ui.grid, key = { it.id }) { card ->
+                        Selectable(card.id in ui.selection) {
+                            VideoCard(card, onClick = { onCardClick(card) }, onLongClick = { onCardLongClick(card) })
+                        }
+                    }
                 }
             }
         }
@@ -259,13 +330,21 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
                 .statusBarsPadding()
                 .height(TopBarHeight),
         ) {
-            if (searchOpen) {
-                SearchField(query = ui.query, onQueryChange = vm::setQuery, onClose = ::closeSearch)
-            } else {
-                TopBar(
+            when {
+                ui.selecting -> SelectionBar(
+                    count = ui.selection.size,
+                    onClose = vm::clearSelection,
+                    onFavorite = vm::favoriteSelected,
+                    onWatched = vm::watchedSelected,
+                    onDelete = vm::trashSelected,
+                    onSelectAll = vm::selectAll,
+                )
+                searchOpen -> SearchField(query = ui.query, onQueryChange = vm::setQuery, onClose = ::closeSearch)
+                else -> TopBar(
                     email = vm.accountEmail,
                     onSearch = { searchOpen = true },
                     onRefresh = vm::refresh,
+                    onTrash = onOpenTrash,
                     onSignOut = vm::signOut,
                 )
             }
@@ -287,6 +366,64 @@ fun HomeScreen(onPlay: (LibraryCard, startMs: Long) -> Unit, vm: HomeViewModel =
             },
             onDismiss = { resumeFor = null },
         )
+    }
+
+    actionsFor?.let { card ->
+        CardActionsSheet(
+            card = card,
+            actions = CardActions(
+                play = { playFromResume(card) },
+                playFromStart = { play(card, 0L) },
+                toggleFavorite = { vm.toggleFavorite(card) },
+                setWatched = { vm.setWatched(card, it) },
+                removeFromContinue = { vm.removeFromContinueWatching(card) },
+                share = { shareFor = card },
+                details = {
+                    vm.loadShares(card.id)
+                    detailsFor = card
+                },
+                rename = { renameFor = card },
+                delete = { vm.trash(listOf(card.id)) },
+                select = { vm.toggleSelected(card) },
+            ),
+            onDismiss = { actionsFor = null },
+        )
+    }
+    detailsFor?.let { card ->
+        DetailsSheet(
+            card = card,
+            shares = shares,
+            onRevoke = vm::revokeShare,
+            onShare = { shareFor = card },
+            onDismiss = { detailsFor = null },
+        )
+    }
+    renameFor?.let { card ->
+        RenameDialog(card, onRename = { vm.rename(card, it) }, onDismiss = { renameFor = null })
+    }
+    shareFor?.let { card ->
+        ShareDialog(card, onCreate = { seconds, download -> vm.createShare(card, seconds, download) }, onDismiss = { shareFor = null })
+    }
+}
+
+/** A card with a red outline and a tick while it is selected. */
+@Composable
+private fun Selectable(selected: Boolean, content: @Composable () -> Unit) {
+    Box {
+        content()
+        if (selected) {
+            Box(Modifier.matchParentSize().border(3.dp, Accent, RoundedCornerShape(6.dp)))
+            Icon(
+                Icons.Default.CheckCircle,
+                contentDescription = "Selected",
+                tint = Accent,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .background(Color.White, CircleShape),
+            )
+        }
     }
 }
 
@@ -322,7 +459,7 @@ private fun Section(title: String, content: androidx.compose.foundation.lazy.Laz
 }
 
 @Composable
-private fun TopBar(email: String?, onSearch: () -> Unit, onRefresh: () -> Unit, onSignOut: () -> Unit) {
+private fun TopBar(email: String?, onSearch: () -> Unit, onRefresh: () -> Unit, onTrash: () -> Unit, onSignOut: () -> Unit) {
     Row(Modifier.fillMaxSize().padding(start = SidePadding, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "LINK CLOUD",
@@ -333,13 +470,13 @@ private fun TopBar(email: String?, onSearch: () -> Unit, onRefresh: () -> Unit, 
             modifier = Modifier.weight(1f),
         )
         IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White) }
-        AccountMenu(email, onRefresh, onSignOut)
+        AccountMenu(email, onRefresh, onTrash, onSignOut)
     }
 }
 
-/** The red square with the account's initial (as on Windows); opens Refresh / Sign out. */
+/** The red square with the account's initial (as on Windows); opens Refresh / Trash / Sign out. */
 @Composable
-private fun AccountMenu(email: String?, onRefresh: () -> Unit, onSignOut: () -> Unit) {
+private fun AccountMenu(email: String?, onRefresh: () -> Unit, onTrash: () -> Unit, onSignOut: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Box(
@@ -368,6 +505,11 @@ private fun AccountMenu(email: String?, onRefresh: () -> Unit, onSignOut: () -> 
                 onClick = { open = false; onRefresh() },
             )
             DropdownMenuItem(
+                text = { Text("Trash") },
+                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                onClick = { open = false; onTrash() },
+            )
+            DropdownMenuItem(
                 text = { Text("Sign out") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null) },
                 onClick = { open = false; onSignOut() },
@@ -380,6 +522,12 @@ private fun AccountMenu(email: String?, onRefresh: () -> Unit, onSignOut: () -> 
 private fun SearchField(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // The field owns its text; every change goes to the search.
+    val state = rememberTextFieldState(query)
+    val onChange by rememberUpdatedState(onQueryChange)
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { onChange(it) }
+    }
     Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = Color.White)
@@ -394,18 +542,17 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit, onClose:
         ) {
             Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
             Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                if (query.isEmpty()) Text("Titles, languages", color = TextMuted, fontSize = 15.sp)
+                if (state.text.isEmpty()) Text("Titles, languages", color = TextMuted, fontSize = 15.sp)
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
+                    state = state,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
                     cursorBrush = SolidColor(Color.White),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+            if (state.text.isNotEmpty()) {
+                IconButton(onClick = { state.clearText() }) {
                     Icon(Icons.Default.Clear, contentDescription = "Clear", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }

@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phases 0–3 done** · Phase 4 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Created 2026-12-13 · Updated 2026-12-13
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -13,11 +13,11 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | 1 — Login and library | ✅ Done | 3 / 3 |
 | 2 — Player core | ✅ Done | 5 / 5 |
 | 3 — Prefetch buffer | ✅ Done | 4 / 4 |
-| 4 — Background, PiP, media session | 🟡 In progress | 0 / 3 |
-| 5 — Library actions and live updates | ⬜ Not started | 0 / 5 |
+| 4 — Background, PiP, media session | ✅ Done | 3 / 3 |
+| 5 — Library actions and live updates | 🟡 In progress | 0 / 5 |
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
-| **Overall** | | **18 / 33 (~55 %)** |
+| **Overall** | | **21 / 33 (~64 %)** |
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,
@@ -474,9 +474,9 @@ Notes from Phase 3:
 - Tests: `LocalHttpTest`, `TimeAnchorsTest` (unit tests); `StreamCacheProxyTest` is an **instrumented** test (`./gradlew connectedDebugAndroidTest`, on the phone or emulator), against a small local test server (`TestOrigin`) instead of MockWebServer: OkHttp's Android build can't run cleartext HTTP in plain JVM tests. Covers all of 6.7.
 
 ### Phase 4 — Background, PiP, media session (3–5 days)
-- [ ] ~~`PlaybackService` (Media3 `MediaSessionService`) owning the player; `VlcSessionPlayer` adapter.~~ Replaced (see notes): a platform `MediaSession` owned by the player screen. *(Code done 2026-12-13; to check on the phone.)*
-- [ ] ~~Notification + lock screen controls~~ (not wanted: leaving the app pauses); title and thumbnail in the media session; headset/Bluetooth buttons. *(Code done.)*
-- [ ] PiP (auto-enter, actions), audio focus, becoming-noisy pause, pause when leaving the app. *(Code done.)*
+- [x] ~~`PlaybackService` (Media3 `MediaSessionService`) owning the player; `VlcSessionPlayer` adapter.~~ Replaced (see notes): a platform `MediaSession` owned by the player screen.
+- [x] ~~Notification + lock screen controls~~ (not wanted: leaving the app pauses); title and thumbnail in the media session; headset/Bluetooth buttons.
+- [x] PiP (auto-enter, actions), audio focus, becoming-noisy pause, pause when leaving the app.
 
 **Done when:** rotate, enter PiP, lock the screen, take a phone call and unplug headphones mid-video: playback behaves correctly every time and progress is never lost.
 
@@ -487,13 +487,20 @@ Notes from Phase 4:
 - A pause during a stall hold (button, headset, focus loss, unplugged headphones, leaving the app) is an ordinary user pause; the next play still resyncs.
 
 ### Phase 5 — Library actions and live updates (4–6 days)
-- [ ] Long-press menu, multi-select, details sheet, rename, trash + Undo, Trash screen.
-- [ ] My List, mark watched/unwatched, remove from Continue Watching.
-- [ ] Share links via the share sheet; revoke from details.
-- [ ] `LiveEvents` (SSE) while in the foreground.
-- [ ] Seek-bar storyboard previews.
+- [ ] Long-press menu, multi-select, details sheet, rename, trash + Undo, Trash screen. *(Code done 2026-12-13; to check on the phone.)*
+- [ ] My List, mark watched/unwatched, remove from Continue Watching. *(Code done.)*
+- [ ] Share links via the share sheet; revoke from details. *(Code done.)*
+- [ ] `LiveEvents` (SSE) while in the foreground. *(Code done.)*
+- [ ] Seek-bar storyboard previews. *(Code done.)*
 
 **Done when:** a rename or delete on Windows shows up on the phone within a few seconds, and the other way round.
+
+Notes from Phase 5:
+- **Long-press opens the actions sheet; "Select" in it starts multi-select** (section 7 had long-press for both). While selecting, taps and long-presses add / remove cards; the top bar shows *N selected* with My List, Mark watched, Delete and Select all (all of the grid as shown, i.e. the search results while searching); Back ends it. "Download" (card and selection) comes with Phase 6.
+- Actions call the server first, then change the list and the Room snapshot at once (`LibraryRepository.rename / trash / restore`); the live event that follows finds it already done. Watch-state actions (My List, watched, remove from Continue Watching) go through `ProgressSync` as before, so they work offline too. Delete → Trash with a 10 s Undo snackbar (bulk = `POST /api/files/bulk`); the Trash screen (account menu → Trash) restores, deletes forever and empties, with "N days left" from the server's `purge_at`. Permanent deletes ask first.
+- Details sheet: file name, size, date, length, resolution, codecs, audio tracks (language · codec · channels), subtitle languages, then the file's working share links (expiry, views, download allowed) with Revoke and "New link". Share: 24 h / 7 days / 30 days and Allow download, then the Android share sheet with the title, the link and the download link.
+- `data/library/LiveEvents.kt` (port of LiveEvents.cs): connected from `onStart` to `onStop` while signed in (in PiP the activity isn't stopped, so it stays connected). OkHttp read timeout 60 s = watchdog (server pings every 25 s); backoff from the server's `retry:` doubling to 60 s; 401 renews the session once. `library` events are batched for 300 ms and applied with `GET /api/files?ids=` (an id missing from the answer = gone / in the Trash). On reconnect the library refreshes if it is older than the moment the stream went down. Logged in `live.log`. The server sends no event for watch-state changes: Home still refreshes when it comes back on screen after a minute.
+- Seek previews (`player/StoryboardPreview.kt`): the index loads when the player opens (404 = none, just the time shows); a sheet loads the first time the drag reaches its part of the video, decoded as RGB_565, at most 4 kept. The picture follows the finger above the seek bar with the time under it.
 
 ### Phase 6 — Downloads and offline (4–6 days)
 - [ ] `DownloadWorker` with resume, notification, Downloads screen, Wi-Fi-only setting.
