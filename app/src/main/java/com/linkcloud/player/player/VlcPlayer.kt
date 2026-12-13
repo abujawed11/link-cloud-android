@@ -17,6 +17,9 @@ import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.Locale
 
+/** LibVLC's volume ceiling: 200 % = up to 2x the phone's own maximum. */
+const val MAX_VOLUME_PERCENT = 200
+
 /** An audio or subtitle track as LibVLC lists it (id -1 = "Off"). */
 data class Track(val id: Int, val name: String)
 
@@ -195,6 +198,15 @@ class VlcPlayer(private val libVlc: LibVLC) {
 
     fun setSubtitleDelay(ms: Long) {
         if (!released) player.setSpuDelay(ms * 1000)
+    }
+
+    /**
+     * LibVLC's own volume, 0-200 %. Above 100 the Android audio output applies
+     * a software gain to the decoded audio: a real boost (loud scenes can clip).
+     * Needs an audio output, so it only sticks once playing: re-apply on Playing.
+     */
+    fun setVolume(percent: Int) {
+        if (!released) player.setVolume(percent.coerceIn(0, MAX_VOLUME_PERCENT))
     }
 
     fun release() {

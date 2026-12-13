@@ -22,6 +22,7 @@ import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.progress.ProgressSync
+import com.linkcloud.player.player.MAX_VOLUME_PERCENT
 import com.linkcloud.player.player.MediaIntegration
 import com.linkcloud.player.player.PlayerEngine
 import com.linkcloud.player.player.StoryboardPreview
@@ -63,6 +64,11 @@ data class PlayerSettings(
     val scale: VideoScale = VideoScale.Fit,
     val audioDelayMs: Long = 0,
     val subtitleDelayMs: Long = 0,
+    /**
+     * LibVLC volume, 100-200 %: the boost above the phone's maximum. Starts at
+     * 100 for every video (a new player screen = a new ViewModel).
+     */
+    val volumePercent: Int = 100,
     val externalSubtitles: List<String> = emptyList(),
 )
 
@@ -448,6 +454,7 @@ class PlayerViewModel @Inject constructor(
         if (p.rate != effectiveRate(s)) p.rate = effectiveRate(s)
         if (s.audioDelayMs != 0L) p.setAudioDelay(s.audioDelayMs)
         if (s.subtitleDelayMs != 0L) p.setSubtitleDelay(s.subtitleDelayMs)
+        if (s.volumePercent != 100) p.setVolume(s.volumePercent) // a new audio output starts at 100
         reapplyTracks()
     }
 
@@ -743,6 +750,17 @@ class PlayerViewModel @Inject constructor(
     fun setSubtitleDelay(ms: Long) {
         settings.update { it.copy(subtitleDelayMs = ms) }
         player?.setSubtitleDelay(ms)
+    }
+
+    /** The current boost, read straight from the settings (ui lags a frame behind). */
+    val volumeBoost: Int get() = settings.value.volumePercent
+
+    /** Volume boost above the phone's maximum: 100 (none) to 200 %. */
+    fun setVolumeBoost(percent: Int) {
+        val value = percent.coerceIn(100, MAX_VOLUME_PERCENT)
+        if (value == settings.value.volumePercent) return
+        settings.update { it.copy(volumePercent = value) }
+        player?.setVolume(value)
     }
 
     /**

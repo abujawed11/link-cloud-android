@@ -23,12 +23,13 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 
 Player gesture work, started 2026-12-13 between Phases 5 and 6:
 - [ ] **Volume / brightness indicator** *(code done, committed in 801f7d9 "volume seek view change"; check on the phone)*: a tall bar on the side being swiped (volume right, brightness left) with the level, an icon that follows it, and a fade-out about a second after the finger lifts. The phone's volume buttons on the player screen show the same bar instead of Android's panel (`MainActivity.onVolumeKey`); in picture-in-picture Android's panel stays. The code is in `ui/player/PlayerScreen.kt` (`LevelBar`, `LevelKind`).
-- [ ] **Volume boost up to 200 %** *(not started, waiting for a decision)*: a real gain, from LibVLC's `MediaPlayer.setVolume(0..200)`, which scales the decoded audio, not just the number shown. Proposed:
-  - swiping up past 100 % continues into a boost zone, with the bar turning red;
-  - the boost resets to 100 % for each new video;
-  - loud scenes can distort (clipping), which is why the switch below is proposed too.
-- [ ] **"Night mode / boost dialogue" switch** in the player's More sheet *(not started, waiting for a decision)*: a compressor (Android `LoudnessEnhancer` or VLC's compressor filter) that raises quiet parts more than loud ones.
-- Still to decide: the boost, the night-mode switch, or both.
+- [ ] **Volume boost up to 200 %** *(code done 2026-12-13; build and check on the phone)*: a real gain from LibVLC's `MediaPlayer.setVolume(0..200)`. Above 100 the Android audio output applies a software gain to the decoded audio, so it is louder, not just a bigger number.
+  - The volume swipe is one level from 0 to 200 %. Up to 100 % it is the phone's volume; past that the phone stays at its maximum and LibVLC's volume rises. The bar fills white to 100, then a red fill rises over it, and the number and icon turn red.
+  - Volume buttons: up at the phone's maximum adds 10 % of boost; down takes the boost away first, then lowers the phone's volume.
+  - The boost resets to 100 % for each new video (a new `PlayerViewModel`). It is re-applied after a reconnect (`reapplyChoices`), because a new audio output starts at 100. If the phone's volume is lowered elsewhere (Android's panel in PiP), the boost is dropped too.
+  - Files: `VlcPlayer.setVolume`, `MAX_VOLUME_PERCENT`; `PlayerSettings.volumePercent`, `PlayerViewModel.setVolumeBoost` / `volumeBoost`; `PlayerScreen.kt` (`volumeLevel`, `setVolumeLevel`, `LevelBar`).
+  - Loud scenes can distort (clipping) at high boost.
+- "Night mode / boost dialogue" switch (a compressor): **not wanted for now** (decided 2026-12-13).
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,

@@ -91,6 +91,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.linkcloud.player.player.MAX_VOLUME_PERCENT
 import com.linkcloud.player.player.VideoScale
 import com.linkcloud.player.ui.common.formatTime
 import com.linkcloud.player.ui.theme.Accent
@@ -159,8 +160,29 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
     var levelShown by remember { mutableStateOf(false) }
     var levelValue by remember { mutableFloatStateOf(0f) }
     var levelTouch by remember { mutableIntStateOf(0) }
-    fun volumeLevel(): Float =
-        audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    // Volume as one level, 0..2: up to 1 = the phone's own volume, above 1 =
+    // the phone at its maximum plus LibVLC's boost (up to 200 %).
+    fun systemMax(): Int = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    fun volumeLevel(): Float {
+        val max = systemMax()
+        val system = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (system < max) {
+            // Lowered elsewhere (e.g. Android's panel in PiP): the boost goes too.
+            vm.setVolumeBoost(100)
+            return system.toFloat() / max
+        }
+        return vm.volumeBoost / 100f
+    }
+    fun setVolumeLevel(level: Float) {
+        val max = systemMax()
+        if (level <= 1f) {
+            vm.setVolumeBoost(100)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (level * max).roundToInt(), 0)
+        } else {
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) < max) audio.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+            vm.setVolumeBoost((level * 100).roundToInt())
+        }
+    }
     LaunchedEffect(levelTouch, dragMode) {
         if (levelShown && dragMode == DragMode.None) {
             delay(LEVEL_HIDE_MS)
@@ -179,11 +201,18 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             if (inPipNow) {
                 false // the small window can't show the bar: Android's panel
             } else {
-                audio.adjustStreamVolume(
-                    AudioManager.STREAM_MUSIC,
-                    if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
-                    0, // no FLAG_SHOW_UI: our own indicator instead
-                )
+                val atMax = audio.getStreamVolume(AudioManager.STREAM_MUSIC) >= systemMax()
+                val boost = vm.volumeBoost
+                when {
+                    // Past the phone's maximum: the boost, in 10 % steps.
+                    up && atMax -> vm.setVolumeBoost(boost + BOOST_STEP)
+                    !up && boost > 100 -> vm.setVolumeBoost(boost - BOOST_STEP)
+                    else -> audio.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                        0, // no FLAG_SHOW_UI: our own indicator instead
+                    )
+                }
                 levelKind = LevelKind.Volume
                 levelValue = volumeLevel()
                 levelShown = true
@@ -351,9 +380,10 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                                         scrubTarget = (scrubStart + delta).coerceIn(0, if (length > 0) length else Long.MAX_VALUE)
                                     }
                                     DragMode.Volume -> {
-                                        dragLevel = (dragLevel - amount.y / size.height * 1.2f).coerceIn(0f, 1f)
-                                        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (dragLevel * max).roundToInt(), 0)
+                                        // Past 100 % the swipe carries on into the boost (up to 200 %).
+                                        dragLevel = (dragLevel - amount.y / size.height * 1.2f)
+                                            .coerceIn(0f, MAX_VOLUME_PERCENT / 100f)
+                                        setVolumeLevel(dragLevel)
                                         levelValue = volumeLevel() // the real step (phones have ~15-25)
                                     }
                                     DragMode.Brightness -> {
@@ -544,6 +574,11 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
 private const val SKIP_SECONDS = 10
 private const val STREAK_MS = 800L
 private const val SCRUB_FULL_WIDTH_MS = 120_000f
+/** Volume button step inside the boost zone, in %. */
+private const val BOOST_STEP = 10
+
+/** The boost zone of the volume bar. */
+private val BoostRed = Color(0xFFE50914)
 
 /** "+20 s" on the side that was double-tapped, over a soft half-circle. */
 @Composable
@@ -592,7 +627,12 @@ private fun CenterBadge(content: @Composable () -> Unit) {
 
 @Composable
 private fun LevelBar(kind: LevelKind, level: Float) {
+    // Volume can go to 2 (200 %): the bar fills white to 100 %, then red
+    // rises over it for the boost, so the same bar height means 100 more.
     val shown by animateFloatAsState(level.coerceIn(0f, 1f), animationSpec = tween(90), label = "level")
+    val boost by animateFloatAsState((level - 1f).coerceIn(0f, 1f), animationSpec = tween(90), label = "boost")
+    val boosted = kind == LevelKind.Volume && level > 1f
+    val tint = if (boosted) BoostRed else Color.White
     val icon = when (kind) {
         LevelKind.Volume -> when {
             level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
@@ -611,7 +651,7 @@ private fun LevelBar(kind: LevelKind, level: Float) {
             .padding(horizontal = 10.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("${(level * 100).roundToInt()}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text("${(level * 100).roundToInt()}", color = tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         // Fills from the bottom, like the level itself.
         Box(
             Modifier
@@ -623,11 +663,16 @@ private fun LevelBar(kind: LevelKind, level: Float) {
             contentAlignment = Alignment.BottomCenter,
         ) {
             Box(Modifier.fillMaxWidth().fillMaxHeight(shown).background(Color.White))
+            if (boost > 0f) Box(Modifier.fillMaxWidth().fillMaxHeight(boost).background(BoostRed))
         }
         Icon(
             icon,
-            contentDescription = if (kind == LevelKind.Volume) "Volume" else "Brightness",
-            tint = Color.White,
+            contentDescription = when {
+                boosted -> "Volume boost"
+                kind == LevelKind.Volume -> "Volume"
+                else -> "Brightness"
+            },
+            tint = tint,
             modifier = Modifier.size(24.dp),
         )
     }
