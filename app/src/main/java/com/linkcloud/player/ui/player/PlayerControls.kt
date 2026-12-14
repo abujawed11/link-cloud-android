@@ -73,6 +73,8 @@ import com.linkcloud.player.ui.theme.Accent
 @Composable
 fun PlayerControls(
     ui: PlayerUi,
+    /** The loading spinner is on screen (it takes the centre). */
+    spinnerShown: Boolean,
     showRemaining: Boolean,
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -121,7 +123,7 @@ fun PlayerControls(
         }
 
         // ───── Centre: ⟲10, play / pause, 10⟳ (hidden while the spinner shows) ─────
-        if (!ui.loading && ui.buffering == null && ui.stream.netText == null) {
+        if (!spinnerShown) {
             Row(
                 Modifier.align(Alignment.Center),
                 horizontalArrangement = Arrangement.spacedBy(48.dp),

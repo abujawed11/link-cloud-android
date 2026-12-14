@@ -172,6 +172,9 @@ class PlayerViewModel @Inject constructor(
     // from where the picture has got to.
     private var seekTarget: Long? = null
     private var seekTargetAt = 0L
+    // Quick skips in a row: one seek to the final target (SKIP_COALESCE_MS).
+    private var skipJob: Job? = null
+    private var lastSkipAt = 0L
 
     // ── Prefetch proxy (PLAN.md 6); null = streaming the server URL directly ──
     private var proxy: StreamCacheProxy? = null
@@ -538,9 +541,19 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekTo(ms: Long) {
-        player ?: return
+        skipJob?.cancel() // a seek of its own replaces a skip still waiting
+        skipJob = null
+        seekNow(ms)
+    }
+
+    private fun clampSeek(ms: Long): Long {
         val length = vlcState.value.lengthMs
-        val target = if (length > 0) ms.coerceIn(0, (length - 500).coerceAtLeast(0)) else ms.coerceAtLeast(0)
+        return if (length > 0) ms.coerceIn(0, (length - 500).coerceAtLeast(0)) else ms.coerceAtLeast(0)
+    }
+
+    private fun seekNow(ms: Long) {
+        player ?: return
+        val target = clampSeek(ms)
         seekTarget = target
         seekTargetAt = SystemClock.elapsedRealtime()
         resyncAtMs = null // the user's seek restarts decoding anyway
@@ -703,10 +716,32 @@ class PlayerViewModel @Inject constructor(
         if (bytesPerSecond >= 1024 * 1024) String.format(Locale.US, "%.1f MB/s", bytesPerSecond / (1024 * 1024))
         else String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1024)
 
-    /** ±10 s etc. Stacks: quick repeated skips count from the previous target. */
+    /**
+     * ±10 s etc. Stacks: quick repeated skips count from the previous target.
+     * The first skip seeks at once; one that follows within SKIP_COALESCE_MS
+     * only moves the target, and a single seek goes out once the taps stop.
+     */
     fun skip(deltaMs: Long) {
-        val recent = seekTarget?.takeIf { SystemClock.elapsedRealtime() - seekTargetAt < 1_500 }
-        seekTo((recent ?: player?.timeMs ?: lastTimeMs) + deltaMs)
+        player ?: return
+        val now = SystemClock.elapsedRealtime()
+        val recent = seekTarget?.takeIf { now - seekTargetAt < 1_500 }
+        val target = clampSeek((recent ?: player?.timeMs ?: lastTimeMs) + deltaMs)
+        val quick = now - lastSkipAt < SKIP_COALESCE_MS
+        lastSkipAt = now
+        skipJob?.cancel()
+        skipJob = null
+        if (!quick) {
+            seekNow(target)
+            return
+        }
+        // Remember the target so the next tap stacks on it, seek a bit later.
+        seekTarget = target
+        seekTargetAt = now
+        skipJob = viewModelScope.launch {
+            delay(SKIP_COALESCE_MS)
+            skipJob = null
+            seekNow(target)
+        }
     }
 
     /** Where the picture is (for gesture scrubbing). */
@@ -847,6 +882,12 @@ class PlayerViewModel @Inject constructor(
         const val BUFFER_TICK_MS = 500L
         /** Data must flow this long before a stall hold resumes. */
         const val STALL_RESUME_CUSHION_MS = 2_000L
+        /**
+         * Skips this close together become one seek, sent this long after the
+         * last one: every seek flushes VLC's buffer, so +10 +10 +10 as three
+         * seeks stutters where one +30 doesn't.
+         */
+        const val SKIP_COALESCE_MS = 250L
     }
 }
 

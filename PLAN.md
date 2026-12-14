@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Player gesture work in progress (see "In progress") · Created 2026-12-13 · Updated 2026-12-13
+Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Player gesture work in progress (see "In progress") · Created 2026-12-13 · Updated 2026-12-14
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -30,6 +30,11 @@ Player gesture work, started 2026-12-13 between Phases 5 and 6:
   - Files: `VlcPlayer.setVolume`, `MAX_VOLUME_PERCENT`; `PlayerSettings.volumePercent`, `PlayerViewModel.setVolumeBoost` / `volumeBoost`; `PlayerScreen.kt` (`volumeLevel`, `setVolumeLevel`, `LevelBar`).
   - Loud scenes can distort (clipping) at high boost.
 - "Night mode / boost dialogue" switch (a compressor): **not wanted for now** (decided 2026-12-13).
+- [ ] **Double-tap skip feel** *(code done 2026-12-14; build and check on the phone)*:
+  - No spinner flash: VLC reports "buffering" briefly after every seek even into downloaded video; the spinner now shows only if it lasts 0.6 s (`SPINNER_DELAY_MS`). Loading, reconnecting and stall-hold text still show at once. The centre ⟲10 / play / 10⟳ buttons stay unless the spinner really shows.
+  - Own tap handler instead of `detectTapGestures` (which waited ~300 ms after each tap and merged quick pairs into one double-tap, losing +10s): during a streak each tap on a side counts as soon as the finger lifts; the second tap of a double-tap acts on touch-down. Same thirds everywhere (left / middle = play-pause / right). Long-press 2x now reads the live playing state.
+  - Quick skips become one seek (`PlayerViewModel.skip`, `SKIP_COALESCE_MS` 250 ms): the first seeks at once, later ones only move the target until the taps stop.
+  - Look (`DoubleTapFeedback`): darker curved panel against the edge, three chevrons lighting in turn in the skip direction, a big "+30" over "seconds" that bounces on each tap, a ripple from the tap point. No vibration and no target time (decided 2026-12-14).
 
 Versions in use (checked 2026-12-13): AGP 9.4.1, Gradle 9.6.0, Kotlin **2.4.21**
 (2.5.0 not usable yet: Hilt 2.61 can't read its metadata), KSP 2.3.15, Hilt 2.61,

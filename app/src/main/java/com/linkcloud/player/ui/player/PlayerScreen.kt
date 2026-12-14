@@ -1,7 +1,22 @@
 package com.linkcloud.player.ui.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.rememberUpdatedState
 import com.linkcloud.player.MainActivity
 import androidx.compose.ui.draw.clip
@@ -29,7 +44,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,7 +62,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
@@ -74,7 +87,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -144,6 +156,10 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
     var streakSide by remember { mutableIntStateOf(0) }
     var streakSeconds by remember { mutableIntStateOf(0) }
     var streakAt by remember { mutableLongStateOf(0L) }
+    // Where the last skip tap landed (the ripple) and a counter that restarts
+    // the tap animations.
+    var tapAt by remember { mutableStateOf(Offset.Zero) }
+    var tapKey by remember { mutableIntStateOf(0) }
 
     // Drag gesture feedback.
     var dragMode by remember { mutableStateOf(DragMode.None) }
@@ -268,11 +284,28 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
         }
     }
 
-    fun doubleTapSkip(right: Boolean) {
-        val side = if (right) 1 else -1
+    // VLC reports "buffering" for a moment after every seek, even into video
+    // that's already downloaded: only show the spinner if it lasts.
+    val bufferingNow = ui.buffering != null
+    var bufferingLong by remember { mutableStateOf(false) }
+    LaunchedEffect(bufferingNow) {
+        bufferingLong = false
+        if (bufferingNow) {
+            delay(SPINNER_DELAY_MS)
+            bufferingLong = true
+        }
+    }
+    // Read inside the gesture handler, which outlives this composition.
+    val playingNow by rememberUpdatedState(ui.vlc.playing)
+    val spinnerShown = ui.error == null && (ui.loading || ui.stream.netText != null || (bufferingNow && bufferingLong))
+
+    /** A skip tap on [side] (-1 left, +1 right) at [at]; stacks while the streak lasts. */
+    fun doubleTapSkip(side: Int, at: Offset) {
         streakSeconds = if (streakSide == side) streakSeconds + SKIP_SECONDS else SKIP_SECONDS
         streakSide = side
         streakAt = System.currentTimeMillis()
+        tapAt = at
+        tapKey++
         vm.skip(side * SKIP_SECONDS * 1000L)
     }
 
@@ -295,40 +328,61 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             Box(
                 Modifier
                     .fillMaxSize()
+                    // Taps, written out by hand rather than detectTapGestures:
+                    // that one waits ~300 ms after every tap for a possible
+                    // second one, so during a skip streak quick taps were slow
+                    // and pairs of them merged into one double-tap (lost +10s).
                     .pointerInput(locked) {
-                        detectTapGestures(
-                            onTap = { offset ->
-                                touchCount++
-                                val right = offset.x > size.width / 2
-                                val inStreak = streakSide != 0 && System.currentTimeMillis() - streakAt < STREAK_MS
-                                when {
-                                    locked -> lockHintVisible = !lockHintVisible
-                                    inStreak && (streakSide == 1) == right -> doubleTapSkip(right)
-                                    else -> controlsVisible = !controlsVisible
-                                }
-                            },
-                            onDoubleTap = { offset ->
-                                touchCount++
-                                if (locked) {
-                                    lockHintVisible = true
-                                } else {
-                                    // The middle third toggles play/pause, the sides skip.
-                                    val third = size.width / 3
-                                    when {
-                                        offset.x < third -> doubleTapSkip(right = false)
-                                        offset.x > size.width - third -> doubleTapSkip(right = true)
-                                        else -> vm.togglePlay()
-                                    }
-                                }
-                            },
-                            onLongPress = {
-                                if (!locked && ui.vlc.playing) vm.setHoldingFast(true)
-                            },
-                            onPress = {
-                                tryAwaitRelease()
-                                vm.setHoldingFast(false)
-                            },
-                        )
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            touchCount++
+                            // Left third / middle / right third: -1 / 0 / +1.
+                            fun sideOf(x: Float): Int = when {
+                                x < size.width / 3f -> -1
+                                x > size.width * 2 / 3f -> 1
+                                else -> 0
+                            }
+                            // In a skip streak a single tap on a side counts at once.
+                            val inStreak = !locked && streakSide != 0 &&
+                                System.currentTimeMillis() - streakAt < STREAK_MS
+                            var cancelled = false
+                            val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                waitForUpOrCancellation().also { if (it == null) cancelled = true }
+                            }
+                            if (cancelled) return@awaitEachGesture // became a drag or a pinch
+                            if (up == null) {
+                                // Long-press: 2x while held.
+                                val fast = !locked && playingNow
+                                if (fast) vm.setHoldingFast(true)
+                                do {
+                                    val event = awaitPointerEvent()
+                                } while (event.changes.any { it.pressed })
+                                if (fast) vm.setHoldingFast(false)
+                                return@awaitEachGesture
+                            }
+                            val downSide = sideOf(down.position.x)
+                            if (inStreak && downSide != 0) {
+                                doubleTapSkip(downSide, down.position)
+                                return@awaitEachGesture
+                            }
+                            // A second tap soon after = a double tap, acted on as
+                            // soon as the finger comes down.
+                            val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+                                awaitFirstDown()
+                            }
+                            if (second == null) {
+                                if (locked) lockHintVisible = !lockHintVisible else controlsVisible = !controlsVisible
+                                return@awaitEachGesture
+                            }
+                            touchCount++
+                            val secondSide = sideOf(second.position.x)
+                            when {
+                                locked -> lockHintVisible = true
+                                secondSide != 0 -> doubleTapSkip(secondSide, second.position)
+                                else -> vm.togglePlay() // the middle third
+                            }
+                            waitForUpOrCancellation()
+                        }
                     }
                     .pointerInput(locked) {
                         if (locked) return@pointerInput
@@ -421,7 +475,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             )
 
             // ───────── Feedback overlays ─────────
-            DoubleTapFeedback(streakSide, streakSeconds)
+            DoubleTapFeedback(streakSide, streakSeconds, tapKey, tapAt)
 
             when (dragMode) {
                 DragMode.Seek -> CenterBadge {
@@ -463,7 +517,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             }
         }
 
-        if (ui.error == null && (ui.loading || ui.buffering != null || ui.stream.netText != null)) {
+        if (spinnerShown) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(color = Accent)
                 val text = when {
@@ -500,6 +554,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             ) {
                 PlayerControls(
                     ui = ui,
+                    spinnerShown = spinnerShown,
                     showRemaining = showRemaining,
                     onBack = onBack,
                     onTogglePlay = { vm.togglePlay(); touchCount++ },
@@ -573,6 +628,10 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
 
 private const val SKIP_SECONDS = 10
 private const val STREAK_MS = 800L
+/** VLC's short "buffering" after a seek stays hidden unless it lasts this long. */
+private const val SPINNER_DELAY_MS = 600L
+/** Width of the skip panel at its widest, as a fraction of the screen. */
+private const val SKIP_PANEL_FRACTION = 0.36f
 private const val SCRUB_FULL_WIDTH_MS = 120_000f
 /** Volume button step inside the boost zone, in %. */
 private const val BOOST_STEP = 10
@@ -580,34 +639,110 @@ private const val BOOST_STEP = 10
 /** The boost zone of the volume bar. */
 private val BoostRed = Color(0xFFE50914)
 
-/** "+20 s" on the side that was double-tapped, over a soft half-circle. */
+/** The last streak shown, kept while the panel fades out (the streak itself resets to 0). */
+private class ShownSkip(var side: Int = 1, var seconds: Int = 0)
+
+/**
+ * Skip feedback on the tapped side: a darker curved panel against the edge,
+ * three chevrons lighting up in turn in the skip direction, "+30" with
+ * "seconds" under it (bouncing on each tap) and a ripple from the tap.
+ */
 @Composable
-private fun DoubleTapFeedback(side: Int, seconds: Int) {
-    AnimatedVisibility(visible = side != 0, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+private fun DoubleTapFeedback(side: Int, seconds: Int, tapKey: Int, tapAt: Offset) {
+    val shown = remember { ShownSkip() }
+    if (side != 0) {
+        shown.side = side
+        shown.seconds = seconds
+    }
+    val right = shown.side > 0
+
+    // Restarted on every tap.
+    val ripple = remember { Animatable(1f) }
+    val bounce = remember { Animatable(1f) }
+    LaunchedEffect(tapKey) {
+        if (tapKey == 0) return@LaunchedEffect
+        launch {
+            ripple.snapTo(0f)
+            ripple.animateTo(1f, tween(450, easing = LinearOutSlowInEasing))
+        }
+        launch {
+            bounce.snapTo(1.25f)
+            bounce.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
+        }
+    }
+
+    AnimatedVisibility(
+        visible = side != 0,
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(300)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
         Box(Modifier.fillMaxSize()) {
-            val right = side > 0
-            Box(
+            // The panel: the inner half of a tall oval centred on the screen
+            // edge, so its border curves in toward the middle.
+            Canvas(Modifier.fillMaxSize()) {
+                val panelWidth = size.width * SKIP_PANEL_FRACTION
+                val left = if (right) size.width - panelWidth else -panelWidth
+                val oval = Path().apply {
+                    addOval(Rect(left, -size.height * 0.3f, left + panelWidth * 2, size.height * 1.3f))
+                }
+                clipPath(oval) {
+                    drawRect(Color.Black.copy(alpha = 0.3f))
+                    val p = ripple.value
+                    if (p < 1f) {
+                        drawCircle(
+                            Color.White.copy(alpha = 0.25f * (1f - p)),
+                            radius = panelWidth * 1.3f * p,
+                            center = tapAt,
+                        )
+                    }
+                }
+            }
+
+            // Chevrons light up one after another, looping while shown.
+            val phase by rememberInfiniteTransition(label = "chevrons").animateFloat(
+                initialValue = 0f,
+                targetValue = 3f,
+                animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing)),
+                label = "chevronPhase",
+            )
+            Column(
                 Modifier
                     .align(if (right) Alignment.CenterEnd else Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.35f)
-                    .background(
-                        Brush.horizontalGradient(
-                            if (right) listOf(Color.Transparent, Color.White.copy(alpha = 0.12f))
-                            else listOf(Color.White.copy(alpha = 0.12f), Color.Transparent),
-                        ),
-                    ),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth(SKIP_PANEL_FRACTION),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        if (right) Icons.Default.FastForward else Icons.Default.FastRewind,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Text("${if (right) "+" else "−"}$seconds s", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Row {
+                    // Index 0 lights first: leftmost going forward, rightmost going back.
+                    val order = if (right) listOf(0, 1, 2) else listOf(2, 1, 0)
+                    order.forEach { i ->
+                        val lit = (1f - abs(phase - (i + 0.5f))).coerceAtLeast(0f)
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    alpha = 0.3f + 0.7f * lit
+                                    scaleX = if (right) 1f else -1f
+                                },
+                        )
+                    }
                 }
+                Text(
+                    "${if (right) "+" else "−"}${shown.seconds}",
+                    color = Color.White,
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .graphicsLayer {
+                            scaleX = bounce.value
+                            scaleY = bounce.value
+                        },
+                )
+                Text("seconds", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
             }
         }
     }
