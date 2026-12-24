@@ -286,6 +286,28 @@ class ApiClient @Inject constructor(
         }
     }
 
+    // ───────── Downloads ─────────
+
+    /** GET /api/files/:id/download from byte [offset] on. */
+    fun newDownloadCall(fileId: Int, offset: Long): Call = http.newCall(
+        Request.Builder()
+            .url(url("/api/files/$fileId/download"))
+            .header("Accept-Encoding", "identity") // the file's own bytes, with their real length
+            .apply { if (offset > 0) header("Range", "bytes=$offset-") }
+            .build(),
+    )
+
+    /**
+     * Runs [call] (blocking); the caller reads and closes the response: 200,
+     * 206, or 416 (nothing left after the offset). Throws [ApiException] on an
+     * error answer.
+     */
+    fun openDownload(call: Call): Response {
+        val res = call.execute()
+        if (!res.isSuccessful && res.code != 416) res.use { ensureSuccess(it) }
+        return res
+    }
+
     // ───────── Live updates (SSE) ─────────
 
     /**

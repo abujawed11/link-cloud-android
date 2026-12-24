@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
@@ -71,11 +73,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linkcloud.player.data.api.ShareLink
+import com.linkcloud.player.data.download.DownloadStatus
 import com.linkcloud.player.data.library.Dates
 import com.linkcloud.player.data.library.LanguageNames
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.ui.common.formatDuration
 import com.linkcloud.player.ui.common.formatSize
+import com.linkcloud.player.ui.downloads.LocalDownloads
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Danger
 import com.linkcloud.player.ui.theme.Surface
@@ -95,6 +99,9 @@ class CardActions(
     val toggleFavorite: () -> Unit,
     val setWatched: (Boolean) -> Unit,
     val removeFromContinue: () -> Unit,
+    val download: () -> Unit,
+    /** Cancels it, or deletes the finished download. */
+    val removeDownload: () -> Unit,
     val share: () -> Unit,
     val details: () -> Unit,
     val rename: () -> Unit,
@@ -187,6 +194,15 @@ fun CardActionsSheet(card: LibraryCard, actions: CardActions, onDismiss: () -> U
             else ActionRow(Icons.Default.Visibility, "Mark as watched", onClick = close { actions.setWatched(true) })
             if (card.isResumable) {
                 ActionRow(Icons.Default.RemoveCircleOutline, "Remove from Continue Watching", onClick = close(actions.removeFromContinue))
+            }
+            when (LocalDownloads.current[card.id]) {
+                null -> ActionRow(Icons.Default.Download, "Download", onClick = close(actions.download))
+                DownloadStatus.Completed ->
+                    ActionRow(Icons.Default.DeleteOutline, "Delete download from this phone", onClick = close(actions.removeDownload))
+                DownloadStatus.Queued, DownloadStatus.Downloading ->
+                    ActionRow(Icons.Default.Close, "Cancel download", onClick = close(actions.removeDownload))
+                DownloadStatus.Paused, DownloadStatus.Failed ->
+                    ActionRow(Icons.Default.Download, "Go on downloading", onClick = close(actions.download))
             }
             ActionRow(Icons.Default.Share, "Share link", onClick = close(actions.share))
             ActionRow(Icons.Default.Info, "Details", onClick = close(actions.details))
@@ -444,6 +460,7 @@ fun SelectionBar(
     onFavorite: () -> Unit,
     onWatched: () -> Unit,
     onDelete: () -> Unit,
+    onDownload: () -> Unit,
     onGroup: () -> Unit,
     onSelectAll: () -> Unit,
 ) {
@@ -461,6 +478,11 @@ fun SelectionBar(
                     text = { Text("Select all") },
                     leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
                     onClick = { menuOpen = false; onSelectAll() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Download") },
+                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                    onClick = { menuOpen = false; onDownload() },
                 )
                 DropdownMenuItem(
                     text = { Text("Group as series") },

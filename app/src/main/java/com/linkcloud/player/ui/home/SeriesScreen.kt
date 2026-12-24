@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -62,10 +63,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linkcloud.player.data.download.DownloadStatus
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.ui.common.formatDuration
 import com.linkcloud.player.ui.common.formatSize
+import com.linkcloud.player.ui.downloads.DownloadBadge
+import com.linkcloud.player.ui.downloads.LocalDownloads
 import com.linkcloud.player.ui.player.LocalMiniPlayerInset
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
@@ -337,6 +341,7 @@ internal fun EpisodeRow(card: LibraryCard, onClick: () -> Unit, onLongClick: (()
                 DurationBadge(formatDuration(it), Modifier.align(Alignment.BottomEnd).padding(5.dp))
             }
             if (card.isWatched) WatchedBadge(Modifier.align(Alignment.TopEnd).padding(5.dp))
+            DownloadBadge(card.id, Modifier.align(Alignment.TopStart).padding(5.dp))
             if (card.isResumable) ProgressBar(card.progressFraction, Modifier.align(Alignment.BottomCenter))
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -377,6 +382,8 @@ class SeriesActions(
     val open: (() -> Unit)?,
     val setFavorite: (Boolean) -> Unit,
     val setWatched: (Boolean) -> Unit,
+    /** The episodes that aren't downloaded yet. */
+    val download: () -> Unit,
     val select: () -> Unit,
     val rename: () -> Unit,
     val ungroup: () -> Unit,
@@ -416,6 +423,15 @@ fun SeriesActionsSheet(show: SeriesCard, actions: SeriesActions, onDismiss: () -
                 ActionRow(Icons.Default.VisibilityOff, "Mark series as unwatched", onClick = close { actions.setWatched(false) })
             } else {
                 ActionRow(Icons.Default.Visibility, "Mark series as watched", onClick = close { actions.setWatched(true) })
+            }
+            val downloads = LocalDownloads.current
+            val missing = show.episodes.count { downloads[it.id] != DownloadStatus.Completed }
+            if (missing > 0) {
+                ActionRow(
+                    Icons.Default.Download,
+                    if (missing == show.episodes.size) "Download all (${episodesLabel(missing)})" else "Download the other ${episodesLabel(missing)}",
+                    onClick = close(actions.download),
+                )
             }
             ActionRow(Icons.Default.Edit, "Rename series", onClick = close(actions.rename))
             ActionRow(Icons.Default.Close, "Ungroup (show as separate videos)", onClick = close(actions.ungroup))

@@ -16,13 +16,15 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | 4 — Background, PiP, media session | ✅ Done | 3 / 3 |
 | 5 — Library actions and live updates | 🟡 In progress | 0 / 5 |
 | 5b — Catch up with the Windows app | 🟡 In progress | 0 / 5 |
-| 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
+| 6 — Downloads and offline | 🟡 In progress | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
 | **Overall** | | **21 / 38 (~55 %)** |
 
 ### In progress (continue here)
 
-**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping, the show page and setting a series by hand are written, and so are **subtitles saved on the server**; as is the **mini player inside the app**; build, run the unit tests and check on the phone. Folding Continue Watching is written as well, so all of Phase 5b waits for that check. Next: Phase 6.
+**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping, the show page and setting a series by hand are written, and so are **subtitles saved on the server**; as is the **mini player inside the app**; build, run the unit tests and check on the phone. Folding Continue Watching is written as well, so all of Phase 5b waits for that check.
+
+**Downloads and offline playback** (Phase 6, started 2026-12-24): code written; build, run the unit tests and check on the phone. Next: Phase 7.
 
 Player gesture work, started 2026-12-13 between Phases 5 and 6:
 - [ ] **Volume / brightness indicator** *(code done, committed in 801f7d9 "volume seek view change"; check on the phone)*: a tall bar on the side being swiped (volume right, brightness left) with the level, an icon that follows it, and a fade-out about a second after the finger lifts. The phone's volume buttons on the player screen show the same bar instead of Android's panel (`MainActivity.onVolumeKey`); in picture-in-picture Android's panel stays. The code is in `ui/player/PlayerScreen.kt` (`LevelBar`, `LevelKind`).
@@ -550,10 +552,18 @@ Notes from Phase 5b:
 - Rename starts from "Mirzapur S01E03 Bhaukaal" for an episode, so saving it unchanged keeps it in its show.
 
 ### Phase 6 — Downloads and offline (4–6 days)
-- [ ] `DownloadWorker` with resume, notification, Downloads screen, Wi-Fi-only setting.
-- [ ] Offline playback of downloaded files, offline progress queue, "Downloaded" filter.
+- [ ] `DownloadWorker` with resume, notification, Downloads screen, Wi-Fi-only setting. *(Code done 2026-12-24.)*
+- [ ] Offline playback of downloaded files, offline progress queue, "Downloaded" filter. *(Code done 2026-12-24.)*
 
 **Done when:** in airplane mode a downloaded video plays, and its progress reaches the server after reconnecting.
+
+Notes from Phase 6:
+- Files: `data/download/` (`DownloadRepository` = list, queue and transfer; `DownloadWorker` = runs it in the background with a notification; `Download.kt` = model and rules), `ui/downloads/` (screen, badge, `LocalDownloads` = file id → status for the whole app). Room table `download`, database version 3 with a real migration. Log: `downloads.log`.
+- One video at a time. Data goes to `<app's external Movies folder>/downloads/<account>/<id>.<ext>.part` and is renamed when complete; it continues from there with Range, and starts over if the server's file has another size. Left out of Android's backup. Android deletes the files when the app is uninstalled.
+- A lost connection never makes a download fail: after 5 failures without any data the worker hands over to WorkManager, which tries again when the network (Wi-Fi by default) is there. "Failed" is only for what the user has to solve: no space (200 MB are always left free), or the file is gone from the server.
+- Android may refuse the notification when it restarts the worker with the app in the background; it then runs in shorter stretches. On Android 15+ a background download also has a time limit per day; it goes on later.
+- The player asks `DownloadRepository.localFile` first; with a downloaded copy there is no prefetch proxy. Progress goes through `ProgressSync` as always, which already queues it offline. Subtitles saved on the server are fetched when a download finishes and used offline (`SubtitleSync`, `index.json`).
+- Signing out stops the downloads but keeps the files; they are there again when the same account signs in. Deleting a video from the library doesn't delete its download.
 
 ### Phase 7 — Polish and release (3–5 days)
 - [ ] Settings screen, Share logs, app icon, splash.

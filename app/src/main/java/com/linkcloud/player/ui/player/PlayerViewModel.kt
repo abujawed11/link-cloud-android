@@ -19,6 +19,7 @@ import coil3.toBitmap
 import com.linkcloud.player.core.log.AppLog
 import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.auth.AuthRepository
+import com.linkcloud.player.data.download.DownloadRepository
 import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.progress.ProgressSync
 import com.linkcloud.player.data.subtitles.SubtitleSync
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.File
 import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.abs
@@ -116,6 +118,7 @@ class PlayerViewModel @Inject constructor(
     private val streamCache: StreamCacheFactory,
     private val library: LibraryRepository,
     subtitleSync: SubtitleSync,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
 
     private val route: PlayerRoute = savedStateHandle.toRoute()
@@ -180,6 +183,9 @@ class PlayerViewModel @Inject constructor(
     // Quick skips in a row: one seek to the final target (SKIP_COALESCE_MS).
     private var skipJob: Job? = null
     private var lastSkipAt = 0L
+
+    /** The downloaded copy, played instead of the stream when there is one. */
+    private var localFile: File? = null
 
     // ── Prefetch proxy (PLAN.md 6); null = streaming the server URL directly ──
     private var proxy: StreamCacheProxy? = null
@@ -271,7 +277,8 @@ class PlayerViewModel @Inject constructor(
         if (!opened) {
             opened = true
             viewModelScope.launch {
-                startStreamCache()
+                localFile = downloads.localFile(route.fileId)
+                if (localFile == null) startStreamCache()
                 if (!cleared) open(route.startMs)
             }
         }
@@ -335,7 +342,8 @@ class PlayerViewModel @Inject constructor(
             AppLog.write("stream.log", "stream cache failed, switching to direct streaming")
             dropProxy()
         }
-        val url = proxy?.url ?: try {
+        val local = localFile?.takeIf { it.isFile } // deleted meanwhile: stream it
+        val url = local?.let { Uri.fromFile(it).toString() } ?: proxy?.url ?: try {
             api.buildStreamUrl(route.fileId)
         } catch (e: Exception) {
             status.update { it.copy(error = "Not signed in. Go back and sign in again.") }
@@ -358,7 +366,7 @@ class PlayerViewModel @Inject constructor(
         stream.update { it.copy(holding = false, netText = null) }
         subtitles.onRestarting()
         p.open(url, startMs, s.hardware)
-        AppLog.write("app.log", "open file ${route.fileId} at $startMs ms, hw=${s.hardware}")
+        AppLog.write("app.log", "open file ${route.fileId} at $startMs ms, hw=${s.hardware}" + if (local != null) ", downloaded copy" else "")
     }
 
     private fun onVlcState(v: VlcState) {

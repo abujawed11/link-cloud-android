@@ -21,6 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Downloading
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
@@ -46,7 +49,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.linkcloud.player.data.download.DownloadStatus
 import com.linkcloud.player.data.library.LibraryCard
+import com.linkcloud.player.ui.downloads.LocalDownloads
+import com.linkcloud.player.ui.downloads.rememberDownloadStarter
 import com.linkcloud.player.ui.home.ContinueTile
 import com.linkcloud.player.ui.home.DetailsSheet
 import com.linkcloud.player.ui.home.EpisodeRow
@@ -79,6 +85,7 @@ fun PlayerPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val startDownload = rememberDownloadStarter()
     var showDetails by remember { mutableStateOf(false) }
     var showShare by remember { mutableStateOf(false) }
     var pickedSeason by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -129,6 +136,7 @@ fun PlayerPage(
                         }
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                             PageButton(if (card.isFavorite) Icons.Default.Check else Icons.Default.Add, "My List") { vm.toggleFavorite(card) }
+                            DownloadButton(LocalDownloads.current[card.id]) { startDownload { vm.download(card) } }
                             PageButton(Icons.Default.Share, "Share") { showShare = true }
                             PageButton(Icons.Default.Info, "Details") {
                                 vm.loadShares()
@@ -214,10 +222,18 @@ private fun PageTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+/** Once started it only says how it stands: the Downloads screen has the rest. */
+@Composable
+private fun DownloadButton(status: DownloadStatus?, onDownload: () -> Unit) = when (status) {
+    DownloadStatus.Completed -> PageButton(Icons.Default.DownloadDone, "Downloaded") { }
+    DownloadStatus.Queued, DownloadStatus.Downloading -> PageButton(Icons.Default.Downloading, "Downloading") { }
+    DownloadStatus.Paused, DownloadStatus.Failed, null -> PageButton(Icons.Default.Download, "Download", onDownload)
+}
+
 @Composable
 private fun PageButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
-        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(24.dp))

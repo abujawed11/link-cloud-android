@@ -7,6 +7,7 @@ import androidx.navigation.toRoute
 import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.api.ShareLink
 import com.linkcloud.player.data.auth.AuthRepository
+import com.linkcloud.player.data.download.DownloadRepository
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.LibraryOrdering
 import com.linkcloud.player.data.library.LibraryRepository
@@ -14,6 +15,7 @@ import com.linkcloud.player.data.library.LibrarySeries
 import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.data.progress.ProgressSync
 import com.linkcloud.player.ui.PlayerRoute
+import com.linkcloud.player.ui.downloads.start
 import com.linkcloud.player.ui.home.HomeEvent
 import com.linkcloud.player.ui.home.SharesUi
 import com.linkcloud.player.ui.home.errorText
@@ -75,6 +77,7 @@ class PlayerPageViewModel @Inject constructor(
     private val sync: ProgressSync,
     private val api: ApiClient,
     private val auth: AuthRepository,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
     private val fileId = savedStateHandle.toRoute<PlayerRoute>().fileId
 
@@ -92,6 +95,10 @@ class PlayerPageViewModel @Inject constructor(
     fun toggleFavorite(card: LibraryCard) {
         sync.setFavorite(card.id, !card.isFavorite)
         _events.tryEmit(HomeEvent.Message(if (card.isFavorite) "Removed from My List" else "Added to My List"))
+    }
+
+    fun download(card: LibraryCard) {
+        _events.tryEmit(HomeEvent.Message(downloads.start(listOf(card))))
     }
 
     fun loadShares() {

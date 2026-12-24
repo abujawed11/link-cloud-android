@@ -8,6 +8,8 @@ import com.linkcloud.player.data.api.ApiException
 import com.linkcloud.player.data.api.SeriesAssignment
 import com.linkcloud.player.data.api.ShareLink
 import com.linkcloud.player.data.auth.AuthRepository
+import com.linkcloud.player.data.download.DownloadRepository
+import com.linkcloud.player.data.download.DownloadStatus
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.LibraryEntry
 import com.linkcloud.player.data.library.LibraryOrdering
@@ -17,6 +19,7 @@ import com.linkcloud.player.data.library.LibrarySort
 import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.data.library.SeriesEditing
 import com.linkcloud.player.data.progress.ProgressSync
+import com.linkcloud.player.ui.downloads.start
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -44,6 +47,8 @@ data class HomeUi(
     val offline: Boolean = false,
     val query: String = "",
     val sort: LibrarySort = LibrarySort.RecentlyAdded,
+    /** The grid shows only what is on this phone. */
+    val onlyDownloaded: Boolean = false,
     /** Most recent Continue Watching item, else the newest video. Hidden while searching. */
     val hero: LibraryCard? = null,
     val continueWatching: List<LibraryCard> = emptyList(),
@@ -104,12 +109,21 @@ class HomeViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val sync: ProgressSync,
     private val api: ApiClient,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
     private val prefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
     private val query = MutableStateFlow("")
     private val sort = MutableStateFlow(LibrarySort.RecentlyAdded)
     private val selection = MutableStateFlow<Set<Int>>(emptySet())
     private val continueFolded = MutableStateFlow(false)
+    private val onlyDownloaded = MutableStateFlow(false)
+
+    /** @param downloaded the files on this phone while only those are shown, else null. */
+    private data class View(val continueFolded: Boolean, val downloaded: Set<Int>?)
+
+    private val view = combine(continueFolded, onlyDownloaded, downloads.statuses) { folded, only, statuses ->
+        View(folded, if (only) statuses.filterValues { it == DownloadStatus.Completed }.keys else null)
+    }
     private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
     private val _shares = MutableStateFlow(SharesUi())
@@ -118,10 +132,11 @@ class HomeViewModel @Inject constructor(
     /** For the account button's initial and menu. */
     val accountEmail: String? = auth.account?.email
 
-    val ui: StateFlow<HomeUi> = combine(library.state, query, sort, selection, continueFolded) { lib, q, s, selected, folded ->
+    val ui: StateFlow<HomeUi> = combine(library.state, query, sort, selection, view) { lib, q, s, selected, shown ->
         val searching = q.isNotBlank()
         val continueWatching = LibraryOrdering.continueWatching(lib.cards)
         val series = LibrarySeries.group(lib.cards)
+        val gridCards = shown.downloaded?.let { ids -> lib.cards.filter { it.id in ids } }
         HomeUi(
             loaded = lib.loaded,
             refreshing = lib.refreshing,
@@ -131,9 +146,11 @@ class HomeViewModel @Inject constructor(
             sort = s,
             hero = if (searching) null else continueWatching.firstOrNull() ?: lib.cards.firstOrNull { it.file.isVideo },
             continueWatching = if (searching) emptyList() else continueWatching,
-            continueFolded = folded,
+            continueFolded = shown.continueFolded,
+            onlyDownloaded = shown.downloaded != null,
             favorites = if (searching) emptyList() else LibraryOrdering.favorites(lib.cards),
-            grid = LibrarySeries.entries(lib.cards, series, q, s),
+            grid = if (gridCards == null) LibrarySeries.entries(lib.cards, series, q, s)
+            else LibrarySeries.entries(gridCards, LibrarySeries.group(gridCards), q, s),
             series = series,
             totalCount = lib.cards.size,
             // A file deleted meanwhile (here or on another device) drops out of the selection.
@@ -161,6 +178,10 @@ class HomeViewModel @Inject constructor(
     fun setSort(value: LibrarySort) {
         sort.value = value
         viewModelScope.launch(Dispatchers.IO) { prefs.edit().putString(KEY_SORT, value.name).apply() }
+    }
+
+    fun toggleOnlyDownloaded() {
+        onlyDownloaded.value = !onlyDownloaded.value
     }
 
     fun toggleContinueFolded() {
@@ -229,6 +250,21 @@ class HomeViewModel @Inject constructor(
 
     fun undoTrash(ids: List<Int>) = launchAction("Restore failed") {
         library.restore(ids)
+    }
+
+    // ───────────────────────── Downloads ─────────────────────────
+
+    fun download(cards: List<LibraryCard>) = message(downloads.start(cards))
+
+    fun downloadSelected() {
+        download(selectedCards())
+        selection.value = emptySet()
+    }
+
+    fun removeDownload(card: LibraryCard) {
+        val done = downloads.find(card.id)?.status == DownloadStatus.Completed
+        downloads.remove(card.id)
+        message(if (done) "Deleted from this phone" else "Download cancelled")
     }
 
     // ───────────────────────── Series set by hand ─────────────────────────

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
@@ -104,6 +105,7 @@ import com.linkcloud.player.data.library.LibraryEntry
 import com.linkcloud.player.data.library.LibrarySort
 import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.data.library.TitleParser
+import com.linkcloud.player.ui.downloads.rememberDownloadStarter
 import com.linkcloud.player.ui.player.LocalMiniPlayerInset
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
@@ -132,6 +134,7 @@ private const val CONTINUE_PREVIEW = 3
 fun HomeScreen(
     onPlay: (LibraryCard, startMs: Long) -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenDownloads: () -> Unit,
     covered: Boolean = false,
     vm: HomeViewModel = hiltViewModel(),
 ) {
@@ -157,6 +160,7 @@ fun HomeScreen(
     var groupFor by remember { mutableStateOf<List<LibraryCard>?>(null) }
     var renameSeriesFor by remember { mutableStateOf<SeriesCard?>(null) }
     val shownSeason = openShow?.let { show -> openSeason?.takeIf { it in show.seasons } ?: show.nextUp.episode?.seasonNumber ?: 1 }
+    val startDownload = rememberDownloadStarter()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
@@ -348,16 +352,23 @@ fun HomeScreen(
                     }
                     fullWidth("library-header") {
                         LibraryHeader(
-                            title = if (ui.searching) "Results for \"${ui.query.trim()}\"" else "My Library",
+                            title = when {
+                                ui.searching -> "Results for \"${ui.query.trim()}\""
+                                ui.onlyDownloaded -> "Downloaded"
+                                else -> "My Library"
+                            },
                             count = ui.grid.size,
                             sort = ui.sort,
                             onSort = vm::setSort,
+                            onlyDownloaded = ui.onlyDownloaded,
+                            onOnlyDownloaded = vm::toggleOnlyDownloaded,
                         )
                     }
                     if (ui.grid.isEmpty()) {
                         fullWidth("empty") {
                             Text(
                                 if (ui.searching) "No titles match your search."
+                                else if (ui.onlyDownloaded) "Nothing downloaded yet. Long-press a video to download it."
                                 else "Your library is empty. Files you add on the server show up here.",
                                 color = TextMuted,
                                 textAlign = TextAlign.Center,
@@ -404,6 +415,7 @@ fun HomeScreen(
                     onFavorite = vm::favoriteSelected,
                     onWatched = vm::watchedSelected,
                     onDelete = vm::trashSelected,
+                    onDownload = { startDownload(vm::downloadSelected) },
                     onGroup = { groupFor = vm.selectedVideos() },
                     onSelectAll = {
                         vm.selectAll(
@@ -417,6 +429,7 @@ fun HomeScreen(
                     email = vm.accountEmail,
                     onSearch = { searchOpen = true },
                     onRefresh = vm::refresh,
+                    onDownloads = onOpenDownloads,
                     onTrash = onOpenTrash,
                     onSignOut = vm::signOut,
                 )
@@ -450,6 +463,8 @@ fun HomeScreen(
                 toggleFavorite = { vm.toggleFavorite(card) },
                 setWatched = { vm.setWatched(card, it) },
                 removeFromContinue = { vm.removeFromContinueWatching(card) },
+                download = { startDownload { vm.download(listOf(card)) } },
+                removeDownload = { vm.removeDownload(card) },
                 share = { shareFor = card },
                 details = {
                     vm.loadShares(card.id)
@@ -476,6 +491,7 @@ fun HomeScreen(
                 open = if (openShow == null) ({ openSeries(show) }) else null,
                 setFavorite = { vm.setSeriesFavorite(show, it) },
                 setWatched = { vm.setSeriesWatched(show, it) },
+                download = { startDownload { vm.download(show.episodes) } },
                 select = { vm.toggleSelected(show) },
                 rename = { renameSeriesFor = show },
                 ungroup = { vm.ungroupSeries(show) },
@@ -608,7 +624,14 @@ private fun Section(title: String, content: androidx.compose.foundation.lazy.Laz
 }
 
 @Composable
-private fun TopBar(email: String?, onSearch: () -> Unit, onRefresh: () -> Unit, onTrash: () -> Unit, onSignOut: () -> Unit) {
+private fun TopBar(
+    email: String?,
+    onSearch: () -> Unit,
+    onRefresh: () -> Unit,
+    onDownloads: () -> Unit,
+    onTrash: () -> Unit,
+    onSignOut: () -> Unit,
+) {
     Row(Modifier.fillMaxSize().padding(start = SidePadding, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "LINK CLOUD",
@@ -619,13 +642,19 @@ private fun TopBar(email: String?, onSearch: () -> Unit, onRefresh: () -> Unit, 
             modifier = Modifier.weight(1f),
         )
         IconButton(onClick = onSearch) { Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White) }
-        AccountMenu(email, onRefresh, onTrash, onSignOut)
+        AccountMenu(email, onRefresh, onDownloads, onTrash, onSignOut)
     }
 }
 
-/** The red square with the account's initial (as on Windows); opens Refresh / Trash / Sign out. */
+/** The red square with the account's initial (as on Windows); opens Refresh / Downloads / Trash / Sign out. */
 @Composable
-private fun AccountMenu(email: String?, onRefresh: () -> Unit, onTrash: () -> Unit, onSignOut: () -> Unit) {
+private fun AccountMenu(
+    email: String?,
+    onRefresh: () -> Unit,
+    onDownloads: () -> Unit,
+    onTrash: () -> Unit,
+    onSignOut: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         Box(
@@ -652,6 +681,11 @@ private fun AccountMenu(email: String?, onRefresh: () -> Unit, onTrash: () -> Un
                 text = { Text("Refresh") },
                 leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
                 onClick = { open = false; onRefresh() },
+            )
+            DropdownMenuItem(
+                text = { Text("Downloads") },
+                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                onClick = { open = false; onDownloads() },
             )
             DropdownMenuItem(
                 text = { Text("Trash") },
@@ -710,7 +744,14 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit, onClose:
 }
 
 @Composable
-private fun LibraryHeader(title: String, count: Int, sort: LibrarySort, onSort: (LibrarySort) -> Unit) {
+private fun LibraryHeader(
+    title: String,
+    count: Int,
+    sort: LibrarySort,
+    onSort: (LibrarySort) -> Unit,
+    onlyDownloaded: Boolean,
+    onOnlyDownloaded: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         SectionTitle(title, Modifier.weight(1f, fill = false))
@@ -732,6 +773,15 @@ private fun LibraryHeader(title: String, count: Int, sort: LibrarySort, onSort: 
                         trailingIcon = { if (option == sort) Icon(Icons.Default.Check, contentDescription = "Selected") },
                     )
                 }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Only downloaded") },
+                    onClick = {
+                        onOnlyDownloaded()
+                        open = false
+                    },
+                    trailingIcon = { if (onlyDownloaded) Icon(Icons.Default.Check, contentDescription = "On") },
+                )
             }
         }
     }

@@ -39,7 +39,12 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.auth.AuthState
+import com.linkcloud.player.data.download.DownloadRepository
+import com.linkcloud.player.data.download.DownloadStatus
+import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.LiveEvents
+import com.linkcloud.player.ui.downloads.DownloadsScreen
+import com.linkcloud.player.ui.downloads.LocalDownloads
 import com.linkcloud.player.ui.home.HomeScreen
 import com.linkcloud.player.ui.login.LoginScreen
 import com.linkcloud.player.ui.player.LocalMiniPlayerInset
@@ -50,7 +55,9 @@ import com.linkcloud.player.ui.player.PlayerScreen
 import com.linkcloud.player.ui.player.rememberIsInPictureInPicture
 import com.linkcloud.player.ui.trash.TrashScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import javax.inject.Inject
@@ -58,6 +65,7 @@ import javax.inject.Inject
 @Serializable object LoginRoute
 @Serializable object HomeRoute
 @Serializable object TrashRoute
+@Serializable object DownloadsRoute
 
 /** The player's layer with no video open. */
 @Serializable object NoPlayerRoute
@@ -66,7 +74,14 @@ import javax.inject.Inject
 @Serializable data class PlayerRoute(val fileId: Int, val title: String, val startMs: Long)
 
 @HiltViewModel
-class AppViewModel @Inject constructor(auth: AuthRepository, private val live: LiveEvents) : ViewModel() {
+class AppViewModel @Inject constructor(
+    auth: AuthRepository,
+    private val live: LiveEvents,
+    downloads: DownloadRepository,
+) : ViewModel() {
+    val downloads: StateFlow<Map<Int, DownloadStatus>> =
+        downloads.statuses.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     val authState: StateFlow<AuthState> = auth.state
 
     /** Live library updates while the app is on screen (PLAN.md Phase 5). */
@@ -97,6 +112,7 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
         Box(Modifier.fillMaxSize())
         return
     }
+    val downloads by vm.downloads.collectAsStateWithLifecycle()
     val nav = rememberNavController()
     // Chosen once; later changes navigate (below).
     val start = remember { if (auth is AuthState.SignedIn) HomeRoute else LoginRoute }
@@ -126,6 +142,11 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
         fullEntryId = playerNav.currentBackStackEntry?.id
     }
 
+    fun openPlayer(card: LibraryCard, startMs: Long) = openPlayer(PlayerRoute(card.id, card.headline, startMs))
+
+    /** From where it was left, if it was. */
+    fun goOn(card: LibraryCard) = openPlayer(card, if (card.isResumable) card.positionMs else 0L)
+
     fun closePlayer() = showInPlayer(NoPlayerRoute)
 
     LaunchedEffect(auth) {
@@ -142,18 +163,22 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
 
     Box(Modifier.fillMaxSize()) {
         val inset = if (showMini) MiniPlayerHeight + MiniPlayerMargin else 0.dp
-        CompositionLocalProvider(LocalMiniPlayerInset provides inset) {
+        CompositionLocalProvider(LocalMiniPlayerInset provides inset, LocalDownloads provides downloads) {
             NavHost(navController = nav, startDestination = start, modifier = Modifier.hiddenWhile(covered)) {
                 composable<LoginRoute> { LoginScreen() }
                 composable<HomeRoute> {
                     HomeScreen(
-                        onPlay = { card, startMs -> openPlayer(PlayerRoute(card.id, card.headline, startMs)) },
+                        onPlay = { card, startMs -> openPlayer(card, startMs) },
                         onOpenTrash = { nav.navigate(TrashRoute) },
+                        onOpenDownloads = { nav.navigate(DownloadsRoute) },
                         covered = covered,
                     )
                 }
                 composable<TrashRoute> {
                     TrashScreen(onBack = { nav.popBackStack() })
+                }
+                composable<DownloadsRoute> {
+                    DownloadsScreen(onBack = { nav.popBackStack() }, onPlay = { goOn(it) })
                 }
             }
         }
@@ -179,13 +204,15 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
             ) {
                 composable<NoPlayerRoute> { }
                 composable<PlayerRoute> { entry ->
-                    PlayerScreen(
-                        mini = entry.id != fullEntryId,
-                        onBack = ::closePlayer,
-                        onMinimize = { fullEntryId = null },
-                        onExpand = { focus.clearFocus(); fullEntryId = entry.id },
-                        onPlay = { card -> openPlayer(PlayerRoute(card.id, card.headline, if (card.isResumable) card.positionMs else 0L)) },
-                    )
+                    CompositionLocalProvider(LocalDownloads provides downloads) {
+                        PlayerScreen(
+                            mini = entry.id != fullEntryId,
+                            onBack = ::closePlayer,
+                            onMinimize = { fullEntryId = null },
+                            onExpand = { focus.clearFocus(); fullEntryId = entry.id },
+                            onPlay = { goOn(it) },
+                        )
+                    }
                 }
             }
         }

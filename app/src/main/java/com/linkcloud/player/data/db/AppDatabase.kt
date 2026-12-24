@@ -10,6 +10,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -97,10 +99,54 @@ interface PendingStateDao {
     }
 }
 
-@Database(entities = [LibraryFileEntity::class, PendingStateEntity::class], version = 2, exportSchema = true)
+/** One video downloaded, or being downloaded, to this phone (DownloadRepository). */
+@Entity(tableName = "download", primaryKeys = ["account", "fileId"])
+data class DownloadEntity(
+    val account: String,
+    val fileId: Int,
+    /** The file as JSON (FileItem): the Downloads screen works without the library. */
+    val json: String,
+    /** A DownloadStatus name; "Downloading" is stored as Queued. */
+    val status: String,
+    /** Size in bytes, 0 = not known yet. How much is there is read from the file itself. */
+    val total: Long,
+    val error: String?,
+    /** Queue order. */
+    val addedAt: Long,
+)
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM download WHERE account = :account ORDER BY addedAt")
+    suspend fun all(account: String): List<DownloadEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(row: DownloadEntity)
+
+    @Query("DELETE FROM download WHERE account = :account AND fileId = :fileId")
+    suspend fun delete(account: String, fileId: Int)
+}
+
+/** Version 3 added the downloads. Must match what Room generates (app/schemas/…/3.json). */
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `download` (`account` TEXT NOT NULL, `fileId` INTEGER NOT NULL, " +
+                "`json` TEXT NOT NULL, `status` TEXT NOT NULL, `total` INTEGER NOT NULL, `error` TEXT, " +
+                "`addedAt` INTEGER NOT NULL, PRIMARY KEY(`account`, `fileId`))",
+        )
+    }
+}
+
+@Database(
+    entities = [LibraryFileEntity::class, PendingStateEntity::class, DownloadEntity::class],
+    version = 3,
+    exportSchema = true,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
     abstract fun pendingState(): PendingStateDao
+    abstract fun downloads(): DownloadDao
 }
 
 @Module
@@ -113,6 +159,7 @@ object DatabaseModule {
             // Version 1 held only the library snapshot (a cache). From version 2
             // on, pending_state holds unsent watch progress: later schema
             // changes need real migrations (schemas are exported to app/schemas).
+            .addMigrations(MIGRATION_2_3)
             .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
             .build()
 
@@ -121,4 +168,7 @@ object DatabaseModule {
 
     @Provides
     fun pendingStateDao(db: AppDatabase): PendingStateDao = db.pendingState()
+
+    @Provides
+    fun downloadDao(db: AppDatabase): DownloadDao = db.downloads()
 }

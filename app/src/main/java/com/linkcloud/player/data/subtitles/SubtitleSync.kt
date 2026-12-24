@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -24,13 +26,14 @@ import javax.inject.Singleton
  * External subtitle files saved on the server, per video (port of the Windows
  * app's SubtitleSync). Loading one uploads it, so every device gets it next
  * time; copies are cached (a saved subtitle never changes), so reopening a
- * video downloads nothing.
+ * video downloads nothing, and a downloaded video has its subtitles offline.
  */
 @Singleton
 class SubtitleSync @Inject constructor(
     @ApplicationContext context: Context,
     private val api: ApiClient,
     private val auth: AuthRepository,
+    private val json: Json,
 ) {
     /** A saved subtitle and its copy on this phone. */
     data class Local(val subtitle: SavedSubtitle, val file: File)
@@ -46,7 +49,7 @@ class SubtitleSync @Inject constructor(
 
     /** The video's saved subtitles, each with a local copy. Ones that can't be fetched are left out; never throws. */
     suspend fun load(fileId: Int): List<Local> = try {
-        val saved = auth.authorized { api.getSubtitles(fileId) }
+        val saved = list(fileId)
         val local = saved.filter { it.format.lowercase(Locale.ROOT) in FORMATS }.mapNotNull { sub ->
             try {
                 Local(sub, fetch(fileId, sub))
@@ -64,6 +67,26 @@ class SubtitleSync @Inject constructor(
     } catch (e: Exception) {
         AppLog.write(LOG, "file $fileId: could not load saved subtitles: $e")
         emptyList()
+    }
+
+    /** The server's list, or while it can't be reached the one it gave last time. */
+    private suspend fun list(fileId: Int): List<SavedSubtitle> {
+        val index = File(File(cache, fileId.toString()), INDEX)
+        val saved = try {
+            auth.authorized { api.getSubtitles(fileId) }
+        } catch (e: IOException) {
+            return withContext(Dispatchers.IO) {
+                if (!index.exists()) throw e
+                json.decodeFromString(ListSerializer(SavedSubtitle.serializer()), index.readText())
+            }
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (saved.isEmpty()) index.delete()
+                else store(index, json.encodeToString(ListSerializer(SavedSubtitle.serializer()), saved).encodeToByteArray())
+            }
+        }
+        return saved
     }
 
     /** Saves a subtitle file on the server, where it becomes the selected one. [done] runs on the main thread. */
@@ -121,12 +144,13 @@ class SubtitleSync @Inject constructor(
 
     /** Copies of subtitles removed on another device. */
     private fun removeStale(fileId: Int, saved: List<SavedSubtitle>) {
-        val keep = saved.map { cached(fileId, it) }.toSet()
+        val keep = saved.map { cached(fileId, it) }.toSet() + File(File(cache, fileId.toString()), INDEX)
         File(cache, fileId.toString()).listFiles()?.forEach { if (it !in keep) it.delete() }
     }
 
     companion object {
         const val LOG = "subtitles.log"
+        private const val INDEX = "index.json"
         private val FORMATS = setOf("srt", "ass", "ssa", "vtt")
 
         /** Whether the server can save this file (by its extension). */

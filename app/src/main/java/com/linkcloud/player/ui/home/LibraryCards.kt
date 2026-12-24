@@ -48,6 +48,7 @@ import coil3.compose.AsyncImage
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.ui.common.formatDuration
 import com.linkcloud.player.ui.common.formatSize
+import com.linkcloud.player.ui.downloads.DownloadBadge
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
 import com.linkcloud.player.ui.theme.PlaceholderBottom
@@ -162,6 +163,7 @@ fun VideoCard(card: LibraryCard, onClick: () -> Unit, modifier: Modifier = Modif
                 DurationBadge(formatDuration(it), Modifier.align(Alignment.BottomEnd).padding(6.dp))
             }
             if (card.isWatched) WatchedBadge(Modifier.align(Alignment.TopEnd).padding(6.dp))
+            DownloadBadge(card.id, Modifier.align(Alignment.TopStart).padding(6.dp))
             if (card.isResumable) {
                 ProgressBar(
                     card.progressFraction,
@@ -217,6 +219,7 @@ fun ContinueTile(card: LibraryCard, onClick: () -> Unit, modifier: Modifier = Mo
             Thumbnail(card, Modifier.fillMaxSize(), showTitle = false, iconSize = 28.dp)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f)))
             PlayCircle(34.dp, Modifier.align(Alignment.Center))
+            DownloadBadge(card.id, Modifier.align(Alignment.TopStart).padding(5.dp))
             ProgressBar(card.progressFraction, Modifier.align(Alignment.BottomCenter))
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {

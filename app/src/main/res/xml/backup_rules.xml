@@ -2,10 +2,12 @@
 <!--
   Android 11 and older. The saved login and cookies are encrypted with a key
   that never leaves this phone's Keystore, so a restored copy can't be read:
-  leave them out. Logs and the library snapshot (a cache) are left out too.
+  leave them out. Logs, the library snapshot (a cache) and downloaded videos
+  (external) are left out too.
 -->
 <full-backup-content>
     <exclude domain="file" path="secure/" />
     <exclude domain="file" path="logs/" />
     <exclude domain="database" path="link-cloud.db" />
+    <exclude domain="external" path="." />
 </full-backup-content>
