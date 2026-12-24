@@ -58,7 +58,7 @@ import com.linkcloud.player.ui.theme.TextMuted
 import com.linkcloud.player.ui.theme.TextPrimary
 import com.linkcloud.player.ui.theme.TextSecondary
 
-private val CardShape = RoundedCornerShape(6.dp)
+internal val CardShape = RoundedCornerShape(6.dp)
 
 /** "2022 · 1080p · 2h 10m · 4.2 GB" (the Windows card's MetaLine). */
 fun LibraryCard.metaLine(withSize: Boolean = true): String = listOfNotNull(
@@ -117,7 +117,7 @@ fun ProgressBar(fraction: Float, modifier: Modifier = Modifier, height: Dp = 3.d
 }
 
 @Composable
-private fun DurationBadge(text: String, modifier: Modifier = Modifier) {
+internal fun DurationBadge(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         fontSize = 11.sp,
@@ -130,7 +130,7 @@ private fun DurationBadge(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun WatchedBadge(modifier: Modifier = Modifier) {
+internal fun WatchedBadge(modifier: Modifier = Modifier) {
     Box(
         modifier.size(22.dp).background(Color.Black.copy(alpha = 0.8f), CircleShape),
         contentAlignment = Alignment.Center,
@@ -275,7 +275,7 @@ fun Hero(card: LibraryCard, onPlay: () -> Unit, onStartOver: () -> Unit, modifie
                         color = Accent,
                     )
                     Text(
-                        card.title,
+                        card.headline,
                         fontSize = 30.sp,
                         lineHeight = 34.sp,
                         fontWeight = FontWeight.Bold,

@@ -35,7 +35,7 @@ class TitleParserTest {
         assertEquals("4K", TitleParser.parse("Movie.2020.UHD.mkv").quality)
     }
 
-    @Test fun noYearCutsAtFirstReleaseTag() = check("Some.Show.S01E02.WEB-DL.x264.mkv", "Some Show S01E02", null, null)
+    @Test fun noYearCutsAtFirstReleaseTag() = check("Some.Film.WEB-DL.x264.mkv", "Some Film", null, null)
 
     @Test fun noYearQualityOnlyTag() = check("Movie.2160p.mkv", "Movie", null, "4K")
 
@@ -62,6 +62,47 @@ class TitleParserTest {
     @Test fun spacesAndNoExtension() = check("Movie Name 1999", "Movie Name", 1999, null)
 
     @Test fun folderPartIgnored() = check("some/folder/Movie.2001.mkv", "Movie", 2001, null)
+
+    private fun checkEpisode(file: String, show: String, season: Int?, episode: Int, title: String? = null, year: Int? = null) {
+        val r = TitleParser.parse(file)
+        assertEquals("show of $file", show, r.title)
+        assertEquals("season of $file", season, r.season)
+        assertEquals("episode of $file", episode, r.episode)
+        assertEquals("episode title of $file", title, r.episodeTitle)
+        assertEquals("year of $file", year, r.year)
+    }
+
+    @Test fun episodeWithTitle() = checkEpisode("Mirzapur.S01E03.Bhaukaal.1080p.AMZN.WEB-DL.mkv", "Mirzapur", 1, 3, "Bhaukaal")
+
+    @Test fun episodeTagStyles() {
+        checkEpisode("Show S1 E2.mkv", "Show", 1, 2)
+        checkEpisode("Show.S03 EP01.mkv", "Show", 3, 1)
+        checkEpisode("Show S01-E02.mkv", "Show", 1, 2)
+        checkEpisode("Show Season 1 Episode 12.mkv", "Show", 1, 12)
+        checkEpisode("Show 5x14.mkv", "Show", 5, 14)
+    }
+
+    @Test fun episodeWithoutSeason() {
+        checkEpisode("Show Episode 5.mkv", "Show", null, 5)
+        checkEpisode("Show.EP05.720p.mkv", "Show", null, 5)
+        checkEpisode("Show E05.mkv", "Show", null, 5)
+    }
+
+    @Test fun yearAndTagsLeaveTheShowName() =
+        checkEpisode("Some.Show.2018.Hindi.S02E05.1080p.mkv", "Some Show", 2, 5, year = 2018)
+
+    @Test fun doubleEpisode() = checkEpisode("Show.S01E01-E02.Pilot.mkv", "Show", 1, 1, "Pilot")
+
+    @Test fun notEpisodes() {
+        assertNull(TitleParser.parse("S01E03 - Something.mkv").episode) // no show name to group by
+        assertNull(TitleParser.parse("Movie.2020.1920x1080.mkv").episode)
+        assertNull(TitleParser.parse("Movie.2022.DDP5.1.H.264.mkv").episode)
+    }
+
+    @Test fun typedNameHasNoExtension() = assertEquals(3, TitleParser.parse("Show Ep. 3", hasExtension = false).episode)
+
+    @Test fun seriesKeyIgnoresCaseAndPunctuation() =
+        assertEquals(TitleParser.seriesKey("Mirzapur"), TitleParser.seriesKey("mirza-pur"))
 }
 
 class LanguageNamesTest {

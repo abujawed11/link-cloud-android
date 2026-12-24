@@ -62,6 +62,11 @@ data class FileItem(
     @SerialName("thumb_generated_at") val thumbGeneratedAt: String? = null,
     /** Seek-bar previews: "none" | "queued" | "processing" | "ready" | "failed". */
     @SerialName("storyboard_status") val storyboardStatus: String = "none",
+    /** Show set by hand: null = automatic (read from the name), "" = not part of any show, text = in this show. */
+    @SerialName("series_name") val seriesName: String? = null,
+    /** Season and episode set by hand; null = from the name. */
+    @SerialName("series_season") val seriesSeason: Int? = null,
+    @SerialName("series_episode") val seriesEpisode: Int? = null,
     /** Watch state, when listed with `?include=state` (null = never played or marked). */
     val state: FileState? = null,
     /** In the Trash: when it was deleted, and when the server deletes it for good. */
@@ -128,7 +133,7 @@ data class LibraryEvent(
     /** added | updated | removed */
     val type: String = "",
     @SerialName("file_ids") val fileIds: List<Int> = emptyList(),
-    /** download | hls | upload | restore | rename | trash | delete */
+    /** download | hls | upload | restore | rename | series | trash | delete */
     val reason: String? = null,
 )
 

@@ -8,9 +8,12 @@ import com.linkcloud.player.data.api.ApiException
 import com.linkcloud.player.data.api.ShareLink
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.library.LibraryCard
+import com.linkcloud.player.data.library.LibraryEntry
 import com.linkcloud.player.data.library.LibraryOrdering
 import com.linkcloud.player.data.library.LibraryRepository
+import com.linkcloud.player.data.library.LibrarySeries
 import com.linkcloud.player.data.library.LibrarySort
+import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.data.progress.ProgressSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -43,8 +46,10 @@ data class HomeUi(
     val hero: LibraryCard? = null,
     val continueWatching: List<LibraryCard> = emptyList(),
     val favorites: List<LibraryCard> = emptyList(),
-    /** "My Library": every file (or the search results), sorted. */
-    val grid: List<LibraryCard> = emptyList(),
+    /** "My Library": every show and other file (or the search results), sorted. */
+    val grid: List<LibraryEntry> = emptyList(),
+    /** Every show by its key, also while searching (the show page always has all episodes). */
+    val series: Map<String, SeriesCard> = emptyMap(),
     val totalCount: Int = 0,
     /** Multi-select: the chosen files (empty = not selecting). */
     val selection: Set<Int> = emptySet(),
@@ -88,6 +93,7 @@ class HomeViewModel @Inject constructor(
     val ui: StateFlow<HomeUi> = combine(library.state, query, sort, selection) { lib, q, s, selected ->
         val searching = q.isNotBlank()
         val continueWatching = LibraryOrdering.continueWatching(lib.cards)
+        val series = LibrarySeries.group(lib.cards)
         HomeUi(
             loaded = lib.loaded,
             refreshing = lib.refreshing,
@@ -98,7 +104,8 @@ class HomeViewModel @Inject constructor(
             hero = if (searching) null else continueWatching.firstOrNull() ?: lib.cards.firstOrNull { it.file.isVideo },
             continueWatching = if (searching) emptyList() else continueWatching,
             favorites = if (searching) emptyList() else LibraryOrdering.favorites(lib.cards),
-            grid = LibraryOrdering.sort(lib.cards.filter { it.matches(q) }, s),
+            grid = LibrarySeries.entries(lib.cards, series, q, s),
+            series = series,
             totalCount = lib.cards.size,
             // A file deleted meanwhile (here or on another device) drops out of the selection.
             selection = if (selected.isEmpty()) selected else selected.intersect(lib.cards.mapTo(HashSet()) { it.id }),
@@ -149,6 +156,17 @@ class HomeViewModel @Inject constructor(
         message(if (watched) "Marked as watched" else "Marked as unwatched")
     }
 
+    /** Every episode of the show, to or from My List. */
+    fun setSeriesFavorite(show: SeriesCard, favorite: Boolean) {
+        show.episodes.forEach { sync.setFavorite(it.id, favorite) }
+        message("${show.name}: " + if (favorite) "added to My List" else "removed from My List")
+    }
+
+    fun setSeriesWatched(show: SeriesCard, watched: Boolean) {
+        show.episodes.forEach { sync.setWatched(it.id, watched) }
+        message("${show.name}: " + if (watched) "marked as watched" else "marked as unwatched")
+    }
+
     fun removeFromContinueWatching(card: LibraryCard) {
         sync.clearProgress(card.id)
         message("Removed from Continue Watching")
@@ -181,9 +199,15 @@ class HomeViewModel @Inject constructor(
         selection.value = selection.value.let { if (card.id in it) it - card.id else it + card.id }
     }
 
-    /** Everything in the grid as shown (the search results while searching). */
-    fun selectAll() {
-        selection.value = ui.value.grid.mapTo(HashSet()) { it.id }
+    /** A show: adds all its episodes; if they are all selected already, removes them. */
+    fun toggleSelected(show: SeriesCard) {
+        val ids = show.episodes.mapTo(HashSet()) { it.id }
+        selection.value = selection.value.let { if (it.containsAll(ids)) it - ids else it + ids }
+    }
+
+    /** Everything on screen: the grid (the search results while searching), or a show's open season. */
+    fun selectAll(cards: List<LibraryCard>) {
+        selection.value = cards.mapTo(HashSet()) { it.id }
     }
 
     fun clearSelection() {

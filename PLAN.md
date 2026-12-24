@@ -1,6 +1,6 @@
 # Link Cloud Player for Android — project plan
 
-Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Player gesture work in progress (see "In progress") · Created 2026-12-13 · Updated 2026-12-14
+Status: **Phases 0–4 done** · Phase 5 in progress (code done, checking on the phone) · Phase 5b (catching up with Windows) in progress · Player gesture work in progress (see "In progress") · Created 2026-12-13 · Updated 2026-12-24
 
 Project: this repo, `D:\react\link-cloud-android` (package `com.linkcloud.player`).
 Keep this file up to date: tick the boxes in section 12 and the table below as work is finished.
@@ -15,11 +15,14 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 | 3 — Prefetch buffer | ✅ Done | 4 / 4 |
 | 4 — Background, PiP, media session | ✅ Done | 3 / 3 |
 | 5 — Library actions and live updates | 🟡 In progress | 0 / 5 |
+| 5b — Catch up with the Windows app | 🟡 In progress | 0 / 5 |
 | 6 — Downloads and offline | ⬜ Not started | 0 / 2 |
 | 7 — Polish and release | ⬜ Not started | 0 / 5 |
-| **Overall** | | **21 / 33 (~64 %)** |
+| **Overall** | | **21 / 38 (~55 %)** |
 
 ### In progress (continue here)
+
+**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping and the show page are written; build, run the unit tests and check on the phone. Next: setting a series by hand.
 
 Player gesture work, started 2026-12-13 between Phases 5 and 6:
 - [ ] **Volume / brightness indicator** *(code done, committed in 801f7d9 "volume seek view change"; check on the phone)*: a tall bar on the side being swiped (volume right, brightness left) with the level, an icon that follows it, and a fade-out about a second after the finger lifts. The phone's volume buttons on the player screen show the same bar instead of Android's panel (`MainActivity.onVolumeKey`); in picture-in-picture Android's panel stays. The code is in `ui/player/PlayerScreen.kt` (`LevelBar`, `LevelKind`).
@@ -76,7 +79,7 @@ Paths like `Services/StreamCacheProxy.cs` below are files of the Windows app
 - Downloads to the device and offline playback.
 
 ### Later
-- Playlists / collections, TV-show grouping (roadmap Phases 3–4, once built on Windows/server).
+- Playlists / collections, auto-play of the next episode (roadmap Phases 3–4, once built on Windows/server). TV-show grouping is now Phase 5b.
 - Tablet layouts, Chromecast (hard with VLC; see section 13).
 
 ### Not in scope
@@ -126,6 +129,8 @@ Everything the Windows app uses works the same:
 | `GET /api/files/:id/storyboard[/n.jpg]` | Seek-bar previews. |
 | `GET /api/jobs/events` (SSE) | Live library updates while the app is open. |
 | `PATCH/DELETE /api/files/:id`, trash, bulk, restore | Card actions. |
+| `POST /api/files/series` | Set a show by hand (Phase 5b, not used yet). File lists already carry `series_name`, `series_season`, `series_episode`. |
+| `GET`/`POST /api/files/:id/subtitles`, `GET`/`DELETE …/subtitles/:subId`, `PUT …/subtitles/selected` | Subtitles saved per video (Phase 5b, not used yet). |
 | `POST /api/files/:id/share`, `/api/shares` | Share links → Android share sheet. |
 | `GET /api/files/:id/download` (Range) | Downloads with resume. |
 
@@ -518,6 +523,24 @@ Notes from Phase 5:
 - Details sheet: file name, size, date, length, resolution, codecs, audio tracks (language · codec · channels), subtitle languages, then the file's working share links (expiry, views, download allowed) with Revoke and "New link". Share: 24 h / 7 days / 30 days and Allow download, then the Android share sheet with the title, the link and the download link.
 - `data/library/LiveEvents.kt` (port of LiveEvents.cs): connected from `onStart` to `onStop` while signed in (in PiP the activity isn't stopped, so it stays connected). OkHttp read timeout 60 s = watchdog (server pings every 25 s); backoff from the server's `retry:` doubling to 60 s; 401 renews the session once. `library` events are batched for 300 ms and applied with `GET /api/files?ids=` (an id missing from the answer = gone / in the Trash). On reconnect the library refreshes if it is older than the moment the stream went down. Logged in `live.log`. The server sends no event for watch-state changes: Home still refreshes when it comes back on screen after a minute.
 - Seek previews (`player/StoryboardPreview.kt`): the index loads when the player opens (404 = none, just the time shows); a sheet loads the first time the drag reaches its part of the video, decoded as RGB_565, at most 4 kept. The picture follows the finger above the seek bar with the time under it.
+
+### Phase 5b — Catch up with the Windows app
+Added to Windows between 2026-12-15 and 2026-12-20, after this plan was written. The server side already exists; only app work is needed. (Downloads, also done on Windows, are Phase 6.)
+
+- [ ] **Series grouping**: episodes of a show are one card; it opens the show's page (seasons, episodes, Resume next episode). Shows set by hand on Windows are respected. *(Code done 2026-12-24; build and check on the phone.)*
+- [ ] **Set a series by hand**: Add to a series / Edit episode info / Remove from series (video), Group as series (selection), Rename series / Ungroup (show), each with Undo. `POST /api/files/series`. Windows: `Views/LibraryView.Series.cs`.
+- [ ] **Subtitles saved on the server**: a loaded subtitle file is uploaded and comes back on every device; the selected one turns on by itself; remove. Today `PlayerViewModel` only copies it to the phone's cache. Windows: `Services/SubtitleSync.cs`.
+- [ ] **Mini player inside the app**: shrink the player to a corner and keep browsing the library (picture-in-picture only covers leaving the app).
+- [ ] **Fold Continue Watching**: tapping its title folds the whole section, remembered. (Android already shows 3 with "Show all".)
+
+**Done when:** the phone shows the same shows, with the same episodes in them, as the Windows app, and a subtitle loaded on one is there on the other.
+
+Notes from Phase 5b:
+- The rules must stay the same as on Windows, or the two apps group differently: `TitleParser` (episode tags, `seriesKey`) = `TitleParser.cs`; `LibraryCard.findEpisode` = `FileCard.ParseEpisode`; `SeriesCard.nextUp` and episode order = `SeriesCard.cs`. Tests: `TitleParserTest`, `LibrarySeriesTest`.
+- Files: `data/library/SeriesCard.kt` (`SeriesCard`, `LibraryEntry` = one grid tile, `LibrarySeries` = grouping, search, sort), `ui/home/SeriesScreen.kt` (show card, page, long-press menu). The page is part of `HomeScreen`, not a route, so it shares its sheets, snackbars and selection.
+- Continue Watching, My List and the hero still show single episodes ("Mirzapur · S1 E3"), as on Windows; their long-press menu has "Go to <show>".
+- Sorting: a show counts as its newest / most recently watched episode, and all its sizes together. While selecting, tapping a show selects all its episodes; on the show's page Select all takes the open season.
+- Rename starts from "Mirzapur S01E03 Bhaukaal" for an episode, so saving it unchanged keeps it in its show.
 
 ### Phase 6 — Downloads and offline (4–6 days)
 - [ ] `DownloadWorker` with resume, notification, Downloads screen, Wi-Fi-only setting.

@@ -81,7 +81,7 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
         composable<LoginRoute> { LoginScreen() }
         composable<HomeRoute> {
             HomeScreen(
-                onPlay = { card, startMs -> nav.navigate(PlayerRoute(card.id, card.title, startMs)) },
+                onPlay = { card, startMs -> nav.navigate(PlayerRoute(card.id, card.headline, startMs)) },
                 onOpenTrash = { nav.navigate(TrashRoute) },
             )
         }

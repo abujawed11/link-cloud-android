@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -95,11 +96,13 @@ class CardActions(
     val rename: () -> Unit,
     val delete: () -> Unit,
     val select: () -> Unit,
+    /** Opens the episode's show; null when it isn't an episode or its show is already open. */
+    val openSeries: (() -> Unit)? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AppSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun AppSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(
@@ -135,7 +138,7 @@ private fun SheetHeader(card: LibraryCard) {
 }
 
 @Composable
-private fun ActionRow(icon: ImageVector, label: String, color: Color = TextPrimary, onClick: () -> Unit) {
+internal fun ActionRow(icon: ImageVector, label: String, color: Color = TextPrimary, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -167,6 +170,9 @@ fun CardActionsSheet(card: LibraryCard, actions: CardActions, onDismiss: () -> U
                 } else {
                     ActionRow(Icons.Default.PlayArrow, "Play", onClick = close(actions.playFromStart))
                 }
+            }
+            actions.openSeries?.let {
+                ActionRow(Icons.Default.VideoLibrary, "Go to ${card.episode?.series ?: "series"}", onClick = close(it))
             }
             if (card.isFavorite) ActionRow(Icons.Default.Check, "Remove from My List", onClick = close(actions.toggleFavorite))
             else ActionRow(Icons.Default.Add, "Add to My List", onClick = close(actions.toggleFavorite))
@@ -315,7 +321,7 @@ fun shareExpiresLabel(expiresAt: String?): String {
 /** Rename: empty or "Reset" goes back to the original name. */
 @Composable
 fun RenameDialog(card: LibraryCard, onRename: (String?) -> Unit, onDismiss: () -> Unit) {
-    var text by rememberSaveable { mutableStateOf(card.file.displayName ?: card.title) }
+    var text by rememberSaveable { mutableStateOf(card.file.displayName ?: card.editableTitle) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename") },

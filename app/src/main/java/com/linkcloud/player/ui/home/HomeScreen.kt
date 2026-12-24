@@ -97,7 +97,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linkcloud.player.data.library.LibraryCard
+import com.linkcloud.player.data.library.LibraryEntry
 import com.linkcloud.player.data.library.LibrarySort
+import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
 import com.linkcloud.player.ui.theme.TextMuted
@@ -114,7 +116,8 @@ private const val CONTINUE_PREVIEW = 3
  * Home: hero, Continue Watching, My List, and the "My Library" grid, with
  * search, sort and pull to refresh (the Windows app's LibraryView, laid out
  * for a phone). The hero runs under the status bar; the top bar floats over
- * it and turns solid as the page scrolls.
+ * it and turns solid as the page scrolls. Episodes of a show are one card,
+ * which opens the show's page ([SeriesPage]) in place of the list.
  *
  * @param onPlay opens the player at a position (0 = from the start).
  */
@@ -136,6 +139,12 @@ fun HomeScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showAllContinue by rememberSaveable { mutableStateOf(false) }
     var resumeFor by remember { mutableStateOf<LibraryCard?>(null) }
+    var seriesActionsFor by remember { mutableStateOf<SeriesCard?>(null) }
+    // The open show's page (null = the library) and its season tab.
+    var openSeriesKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var openSeason by rememberSaveable { mutableStateOf<Int?>(null) }
+    val openShow = openSeriesKey?.let { ui.series[it] }
+    val shownSeason = openShow?.let { show -> openSeason?.takeIf { it in show.seasons } ?: show.nextUp.episode?.seasonNumber ?: 1 }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
@@ -152,7 +161,16 @@ fun HomeScreen(
         searchOpen = false
         vm.setQuery("")
     }
-    BackHandler(enabled = searchOpen && !ui.selecting) { closeSearch() }
+    fun openSeries(show: SeriesCard) {
+        openSeason = show.nextUp.episode?.seasonNumber
+        openSeriesKey = show.key
+    }
+    // Its last episode was deleted, or it was renamed or ungrouped on another device: back to the library.
+    LaunchedEffect(ui.loaded, openSeriesKey, openShow == null) {
+        if (ui.loaded && openShow == null) openSeriesKey = null
+    }
+    BackHandler(enabled = searchOpen && openShow == null && !ui.selecting) { closeSearch() }
+    BackHandler(enabled = openShow != null && !ui.selecting) { openSeriesKey = null }
     BackHandler(enabled = ui.selecting) { vm.clearSelection() }
 
     // Snackbars (with Undo after a delete) and the share sheet.
@@ -189,6 +207,8 @@ fun HomeScreen(
     // While selecting, a tap (or long-press) adds or removes a card instead.
     val onCardClick: (LibraryCard) -> Unit = { card -> if (ui.selecting) vm.toggleSelected(card) else openCard(card) }
     val onCardLongClick: (LibraryCard) -> Unit = { card -> if (ui.selecting) vm.toggleSelected(card) else actionsFor = card }
+    val onShowClick: (SeriesCard) -> Unit = { show -> if (ui.selecting) vm.toggleSelected(show) else openSeries(show) }
+    val onShowLongClick: (SeriesCard) -> Unit = { show -> if (ui.selecting) vm.toggleSelected(show) else seriesActionsFor = show }
     val continueClick: (LibraryCard) -> Unit = { card -> if (ui.selecting) vm.toggleSelected(card) else playFromResume(card) }
 
     val showHero = ui.hero != null && !searchOpen
@@ -200,7 +220,20 @@ fun HomeScreen(
     val barAlpha by animateFloatAsState(if (!showHero || scrolled || searchOpen || ui.selecting) 1f else 0f, label = "topBar")
 
     Box(Modifier.fillMaxSize().background(Background)) {
-        PullToRefreshBox(
+        if (openShow != null && shownSeason != null) {
+            SeriesPage(
+                show = openShow,
+                season = shownSeason,
+                onSeason = { openSeason = it },
+                selection = ui.selection,
+                onBack = { openSeriesKey = null },
+                onPlay = { playFromResume(openShow.nextUp) },
+                onStartOver = { play(openShow.nextUp, 0L) },
+                onMore = { seriesActionsFor = openShow },
+                onEpisodeClick = onCardClick,
+                onEpisodeLongClick = onCardLongClick,
+            )
+        } else PullToRefreshBox(
             isRefreshing = ui.refreshing && ui.loaded,
             onRefresh = vm::refresh,
             state = pullState,
@@ -309,17 +342,28 @@ fun HomeScreen(
                             )
                         }
                     }
-                    items(ui.grid, key = { it.id }) { card ->
-                        Selectable(card.id in ui.selection) {
-                            VideoCard(card, onClick = { onCardClick(card) }, onLongClick = { onCardLongClick(card) })
+                    items(ui.grid, key = { it.key }) { entry ->
+                        Selectable(entry.cards.all { it.id in ui.selection }) {
+                            when (entry) {
+                                is LibraryEntry.Single -> VideoCard(
+                                    entry.card,
+                                    onClick = { onCardClick(entry.card) },
+                                    onLongClick = { onCardLongClick(entry.card) },
+                                )
+                                is LibraryEntry.Show -> ShowCard(
+                                    entry.series,
+                                    onClick = { onShowClick(entry.series) },
+                                    onLongClick = { onShowLongClick(entry.series) },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Floating top bar.
-        Box(
+        // Floating top bar (a show's page has its own, except while selecting).
+        if (openShow == null || ui.selecting) Box(
             Modifier
                 .fillMaxWidth()
                 .background(Background.copy(alpha = barAlpha))
@@ -337,7 +381,12 @@ fun HomeScreen(
                     onFavorite = vm::favoriteSelected,
                     onWatched = vm::watchedSelected,
                     onDelete = vm::trashSelected,
-                    onSelectAll = vm::selectAll,
+                    onSelectAll = {
+                        vm.selectAll(
+                            if (openShow != null && shownSeason != null) openShow.season(shownSeason)
+                            else ui.grid.flatMap { it.cards },
+                        )
+                    },
                 )
                 searchOpen -> SearchField(query = ui.query, onQueryChange = vm::setQuery, onClose = ::closeSearch)
                 else -> TopBar(
@@ -385,8 +434,26 @@ fun HomeScreen(
                 rename = { renameFor = card },
                 delete = { vm.trash(listOf(card.id)) },
                 select = { vm.toggleSelected(card) },
+                openSeries = card.episode?.let { ui.series[it.seriesKey] }
+                    ?.takeIf { openShow == null }
+                    ?.let { show -> { openSeries(show) } },
             ),
             onDismiss = { actionsFor = null },
+        )
+    }
+    seriesActionsFor?.let { show ->
+        SeriesActionsSheet(
+            show = show,
+            actions = SeriesActions(
+                play = { playFromResume(show.nextUp) },
+                playFromStart = { play(show.nextUp, 0L) },
+                open = if (openShow == null) ({ openSeries(show) }) else null,
+                setFavorite = { vm.setSeriesFavorite(show, it) },
+                setWatched = { vm.setSeriesWatched(show, it) },
+                select = { vm.toggleSelected(show) },
+                delete = { vm.trash(show.episodes.map { it.id }) },
+            ),
+            onDismiss = { seriesActionsFor = null },
         )
     }
     detailsFor?.let { card ->
@@ -408,7 +475,7 @@ fun HomeScreen(
 
 /** A card with a red outline and a tick while it is selected. */
 @Composable
-private fun Selectable(selected: Boolean, content: @Composable () -> Unit) {
+internal fun Selectable(selected: Boolean, content: @Composable () -> Unit) {
     Box {
         content()
         if (selected) {
