@@ -149,6 +149,24 @@ data class LibraryEvent(
     val reason: String? = null,
 )
 
+/** An external subtitle file saved on the server for one video, so every device gets it. Its content never changes. */
+@Serializable
+data class SavedSubtitle(
+    val id: Int,
+    /** The file name it was loaded from, e.g. "Movie.en.srt". */
+    val label: String = "",
+    /** srt, ass, ssa or vtt. */
+    val format: String = "srt",
+    /** The one the player turns on by itself (at most one per video). */
+    val selected: Boolean = false,
+)
+
+@Serializable
+internal data class SubtitlesEnvelope(val subtitles: List<SavedSubtitle> = emptyList())
+
+@Serializable
+internal data class SubtitleEnvelope(val subtitle: SavedSubtitle)
+
 @Serializable
 internal data class LoginRequest(val email: String, val password: String)
 

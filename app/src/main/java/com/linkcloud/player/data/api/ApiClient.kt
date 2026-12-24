@@ -234,6 +234,39 @@ class ApiClient @Inject constructor(
         send(Request.Builder().url(url("/api/shares/$shareId")).delete()) { }
     }
 
+    // ───────── External subtitles (saved per video, shared by every device) ─────────
+
+    suspend fun getSubtitles(fileId: Int): List<SavedSubtitle> = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/files/$fileId/subtitles"))) {
+            json.decodeFromString(SubtitlesEnvelope.serializer(), it).subtitles
+        }
+    }
+
+    /** Saves a subtitle file for the video (the format comes from [name]'s extension); it becomes the selected one. */
+    suspend fun uploadSubtitle(fileId: Int, name: String, bytes: ByteArray): SavedSubtitle = withContext(Dispatchers.IO) {
+        val target = url("/api/files/$fileId/subtitles").newBuilder().addQueryParameter("name", name).build()
+        send(Request.Builder().url(target).post(bytes.toRequestBody(BYTES))) {
+            json.decodeFromString(SubtitleEnvelope.serializer(), it).subtitle
+        }
+    }
+
+    suspend fun subtitleBytes(fileId: Int, subtitleId: Int): ByteArray = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(url("/api/files/$fileId/subtitles/$subtitleId")).build()).execute().use { res ->
+            ensureSuccess(res)
+            res.body.bytes()
+        }
+    }
+
+    /** Which saved subtitle the player turns on by itself; null = none. */
+    suspend fun selectSubtitle(fileId: Int, subtitleId: Int?) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("subtitle_id", subtitleId) }
+        send(Request.Builder().url(url("/api/files/$fileId/subtitles/selected")).put(body.toString().toRequestBody(JSON))) { }
+    }
+
+    suspend fun deleteSubtitle(fileId: Int, subtitleId: Int) = withContext(Dispatchers.IO) {
+        send(Request.Builder().url(url("/api/files/$fileId/subtitles/$subtitleId")).delete()) { }
+    }
+
     // ───────── Seek-bar previews ─────────
 
     /** The storyboard's index, or null when the video has none (yet). */
@@ -325,6 +358,7 @@ class ApiClient @Inject constructor(
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private val BYTES = "application/octet-stream".toMediaType()
         private val EMPTY = ByteArray(0).toRequestBody()
 
         /** "example.com" → https://example.com; trailing slashes dropped. Throws on nonsense. */

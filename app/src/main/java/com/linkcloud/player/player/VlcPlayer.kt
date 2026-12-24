@@ -117,9 +117,9 @@ class VlcPlayer(private val libVlc: LibVLC) {
     /**
      * Opens [url] at [startMs] and plays.
      * @param hardware hardware decoding (LibVLC falls back to software per stream when it can't).
-     * @param subtitles external subtitle files to load with it.
+     * External subtitle files are attached once it plays ([addSubtitle]).
      */
-    fun open(url: String, startMs: Long, hardware: Boolean, subtitles: List<Uri>) {
+    fun open(url: String, startMs: Long, hardware: Boolean) {
         if (released) return
         val media = Media(libVlc, Uri.parse(url)).apply {
             // force = false: LibVLC falls back to software when the hardware decoder can't take the stream.
@@ -128,7 +128,6 @@ class VlcPlayer(private val libVlc: LibVLC) {
             // server connection now, and the prefetch proxy from Phase 3.
             addOption(":network-caching=1000")
             if (startMs > 0) addOption(":start-time=" + String.format(Locale.US, "%.3f", startMs / 1000.0))
-            subtitles.forEach { addSlave(IMedia.Slave(IMedia.Slave.Type.Subtitle, 4, it.toString())) }
         }
         player.media = media
         media.release() // the player holds its own reference
@@ -186,9 +185,15 @@ class VlcPlayer(private val libVlc: LibVLC) {
         refreshTracks()
     }
 
-    /** Loads a subtitle file into what's playing and shows it. */
+    /** Loads a subtitle file into what's playing, without showing it: its track appears a moment later. */
     fun addSubtitle(uri: Uri) {
-        if (!released) player.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
+        if (!released) player.addSlave(IMedia.Slave.Type.Subtitle, uri, false)
+    }
+
+    /** The subtitle tracks LibVLC lists right now (without "Off"). */
+    fun subtitleTrackIds(): Set<Int> {
+        refreshTracks()
+        return _state.value.subtitleTracks.mapNotNull { t -> t.id.takeIf { it != -1 } }.toSet()
     }
 
     /** Positive = later (LibVLC takes microseconds). */

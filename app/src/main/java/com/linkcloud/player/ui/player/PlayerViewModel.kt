@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,6 +21,7 @@ import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.progress.ProgressSync
+import com.linkcloud.player.data.subtitles.SubtitleSync
 import com.linkcloud.player.player.MAX_VOLUME_PERCENT
 import com.linkcloud.player.player.MediaIntegration
 import com.linkcloud.player.player.PlayerEngine
@@ -38,7 +38,6 @@ import com.linkcloud.player.ui.PlayerRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,9 +47,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.videolan.libvlc.util.VLCVideoLayout
-import java.io.File
 import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.abs
@@ -69,7 +66,6 @@ data class PlayerSettings(
      * 100 for every video (a new player screen = a new ViewModel).
      */
     val volumePercent: Int = 100,
-    val externalSubtitles: List<String> = emptyList(),
 )
 
 /** What the prefetch proxy adds to the screen (PLAN.md 6.6). */
@@ -87,6 +83,8 @@ data class PlayerUi(
     val vlc: VlcState = VlcState(),
     val settings: PlayerSettings = PlayerSettings(),
     val stream: StreamUi = StreamUi(),
+    /** The subtitle menu; the one that is on is [VlcState.subtitleTrack]. */
+    val subtitles: List<SubtitleOption> = emptyList(),
     /** "Connection lost - reconnecting…" (attempt n). */
     val reconnecting: Boolean = false,
     val error: String? = null,
@@ -115,6 +113,7 @@ class PlayerViewModel @Inject constructor(
     private val sync: ProgressSync,
     private val streamCache: StreamCacheFactory,
     private val library: LibraryRepository,
+    subtitleSync: SubtitleSync,
 ) : ViewModel() {
 
     private val route: PlayerRoute = savedStateHandle.toRoute()
@@ -123,6 +122,8 @@ class PlayerViewModel @Inject constructor(
     /** Pictures over the seek bar while dragging (PLAN.md Phase 5). */
     val storyboard = StoryboardPreview(api, auth, route.fileId, viewModelScope)
 
+    private val subtitles = SubtitleController(context, viewModelScope, route.fileId, subtitleSync)
+
     private val vlcState = MutableStateFlow(VlcState())
     private val settings = MutableStateFlow(PlayerSettings())
     private val status = MutableStateFlow(Status())
@@ -130,12 +131,13 @@ class PlayerViewModel @Inject constructor(
 
     private data class Status(val reconnecting: Boolean = false, val error: String? = null)
 
-    val ui: StateFlow<PlayerUi> = combine(vlcState, settings, status, stream) { v, s, st, sm ->
+    val ui: StateFlow<PlayerUi> = combine(vlcState, settings, status, stream, subtitles.external) { v, s, st, sm, external ->
         PlayerUi(
             title = route.title,
             vlc = v,
             settings = s,
             stream = sm,
+            subtitles = subtitleOptions(v.subtitleTracks, external),
             reconnecting = st.reconnecting,
             error = st.error,
             canTrySoftware = s.hardware,
@@ -155,9 +157,8 @@ class PlayerViewModel @Inject constructor(
     private var restartedAtMs = route.startMs
     private var triedSoftware = false
 
-    // The user's audio / subtitle choice, re-applied after a reconnect.
+    // The user's audio choice, re-applied after a reconnect (subtitles: SubtitleController).
     private var chosenAudio: Int? = null
-    private var chosenSubtitle: Int? = null
     private var reapplyUntil = 0L
 
     // Progress saving.
@@ -225,6 +226,7 @@ class PlayerViewModel @Inject constructor(
                 if (cleared) return@launch
                 val p = VlcPlayer(vlc)
                 player = p
+                subtitles.player = p
                 p.setScale(settings.value.scale)
                 launch { p.state.collect { onVlcState(it) } }
                 launch { p.events.collect { onVlcEvent(it) } }
@@ -350,7 +352,8 @@ class PlayerViewModel @Inject constructor(
         pendingSeekAt = SystemClock.elapsedRealtime() + 10_000 // hold it while it reconnects
         proxy?.let { if (startMs > 0) anchors.expect(startMs, it.newestRequest.id, p.timeMs) }
         stream.update { it.copy(holding = false, netText = null) }
-        p.open(url, startMs, s.hardware, s.externalSubtitles.map(Uri::parse))
+        subtitles.onRestarting()
+        p.open(url, startMs, s.hardware)
         AppLog.write("app.log", "open file ${route.fileId} at $startMs ms, hw=${s.hardware}")
     }
 
@@ -388,7 +391,10 @@ class PlayerViewModel @Inject constructor(
                 status.update { it.copy(reconnecting = false, error = null) }
                 reapplyChoices()
             }
-            VlcEvent.TracksChanged -> if (SystemClock.elapsedRealtime() < reapplyUntil) reapplyTracks()
+            VlcEvent.TracksChanged -> {
+                subtitles.onTracksChanged()
+                if (SystemClock.elapsedRealtime() < reapplyUntil) reapplyTracks()
+            }
             VlcEvent.Paused -> {
                 if (stallHold) return // held for the network, not paused by the user
                 if (pausedAt == null) pausedAt = SystemClock.elapsedRealtime()
@@ -459,13 +465,14 @@ class PlayerViewModel @Inject constructor(
         if (s.subtitleDelayMs != 0L) p.setSubtitleDelay(s.subtitleDelayMs)
         if (s.volumePercent != 100) p.setVolume(s.volumePercent) // a new audio output starts at 100
         reapplyTracks()
+        subtitles.onPlaying()
     }
 
     private fun reapplyTracks() {
         val p = player ?: return
         val v = p.state.value
         chosenAudio?.let { id -> if (v.audioTrack != id && v.audioTracks.any { it.id == id }) p.selectAudio(id) }
-        chosenSubtitle?.let { id -> if (v.subtitleTrack != id && v.subtitleTracks.any { it.id == id }) p.selectSubtitle(id) }
+        subtitles.chosenEmbedded?.let { id -> if (v.subtitleTrack != id && v.subtitleTracks.any { it.id == id }) p.selectSubtitle(id) }
     }
 
     fun retry() {
@@ -772,10 +779,7 @@ class PlayerViewModel @Inject constructor(
         player?.selectAudio(id)
     }
 
-    fun selectSubtitle(id: Int) {
-        chosenSubtitle = id
-        player?.selectSubtitle(id)
-    }
+    fun selectSubtitle(id: Int) = subtitles.select(id)
 
     fun setAudioDelay(ms: Long) {
         settings.update { it.copy(audioDelayMs = ms) }
@@ -798,40 +802,11 @@ class PlayerViewModel @Inject constructor(
         player?.setVolume(value)
     }
 
-    /**
-     * A subtitle file picked with the system file picker: copied to the app's
-     * cache (LibVLC can't read content:// URIs) and loaded. Kept for reconnects.
-     */
-    fun addSubtitleFile(uri: Uri, onResult: (String) -> Unit) {
-        viewModelScope.launch {
-            try {
-                val file = withContext(Dispatchers.IO) { copySubtitle(uri) }
-                val local = Uri.fromFile(file)
-                settings.update { it.copy(externalSubtitles = it.externalSubtitles + local.toString()) }
-                player?.addSubtitle(local)
-                AppLog.write("app.log", "external subtitles loaded: ${file.name}")
-                onResult("Loaded ${file.name.substringAfter('_')}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLog.write("app.log", "loading subtitles failed: $e")
-                onResult("Couldn't load that file.")
-            }
-        }
-    }
+    /** Subtitles: a file picked with the system file picker. [onResult] gets a message for the user. */
+    fun addSubtitleFile(uri: Uri, onResult: (String) -> Unit) = subtitles.addFile(uri, onResult)
 
-    private fun copySubtitle(uri: Uri): File {
-        val resolver = context.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null
-        } ?: "subtitles.srt"
-        val safe = name.replace(Regex("""[^\w.\- ]"""), "_").take(80)
-        val dir = File(context.cacheDir, "subtitles").apply { mkdirs() }
-        val target = File(dir, "${route.fileId}_$safe")
-        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
-            ?: throw java.io.IOException("can't open $uri")
-        return target
-    }
+    /** Removes an external subtitle file, on every device. */
+    fun removeSubtitle(trackId: Int) = subtitles.remove(trackId)
 
     // ───────────────────────── Watch progress ─────────────────────────
 
@@ -863,6 +838,7 @@ class PlayerViewModel @Inject constructor(
         cleared = true
         saveProgress(force = true)
         reconnectJob?.cancel()
+        subtitles.close()
         audioManager.unregisterAudioDeviceCallback(audioDevices)
         player?.release()
         player = null

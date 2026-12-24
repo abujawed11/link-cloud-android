@@ -616,6 +616,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
         onDismiss = { sheet = PlayerSheet.None },
         onAudio = vm::selectAudio,
         onSubtitle = vm::selectSubtitle,
+        onRemoveSubtitle = vm::removeSubtitle,
         onLoadSubtitles = { pickSubtitles.launch(arrayOf("*/*")) },
         onRate = vm::setRate,
         onScale = vm::setScale,

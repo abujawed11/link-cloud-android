@@ -22,7 +22,7 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 
 ### In progress (continue here)
 
-**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping, the show page and setting a series by hand are written; build, run the unit tests and check on the phone. Next: subtitles saved on the server.
+**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping, the show page and setting a series by hand are written, and so are **subtitles saved on the server**; build, run the unit tests and check on the phone. Next: the mini player inside the app.
 
 Player gesture work, started 2026-12-13 between Phases 5 and 6:
 - [ ] **Volume / brightness indicator** *(code done, committed in 801f7d9 "volume seek view change"; check on the phone)*: a tall bar on the side being swiped (volume right, brightness left) with the level, an icon that follows it, and a fade-out about a second after the finger lifts. The phone's volume buttons on the player screen show the same bar instead of Android's panel (`MainActivity.onVolumeKey`); in picture-in-picture Android's panel stays. The code is in `ui/player/PlayerScreen.kt` (`LevelBar`, `LevelKind`).
@@ -130,7 +130,7 @@ Everything the Windows app uses works the same:
 | `GET /api/jobs/events` (SSE) | Live library updates while the app is open. |
 | `PATCH/DELETE /api/files/:id`, trash, bulk, restore | Card actions. |
 | `POST /api/files/series` | Set a show by hand (Phase 5b). File lists already carry `series_name`, `series_season`, `series_episode`. |
-| `GET`/`POST /api/files/:id/subtitles`, `GET`/`DELETE …/subtitles/:subId`, `PUT …/subtitles/selected` | Subtitles saved per video (Phase 5b, not used yet). |
+| `GET`/`POST /api/files/:id/subtitles`, `GET`/`DELETE …/subtitles/:subId`, `PUT …/subtitles/selected` | Subtitles saved per video (Phase 5b). |
 | `POST /api/files/:id/share`, `/api/shares` | Share links → Android share sheet. |
 | `GET /api/files/:id/download` (Range) | Downloads with resume. |
 
@@ -529,7 +529,7 @@ Added to Windows between 2026-12-15 and 2026-12-20, after this plan was written.
 
 - [ ] **Series grouping**: episodes of a show are one card; it opens the show's page (seasons, episodes, Resume next episode). Shows set by hand on Windows are respected. *(Code done 2026-12-24; build and check on the phone.)*
 - [ ] **Set a series by hand**: Add to a series / Edit episode info / Remove from series (video), Group as series (selection), Rename series / Ungroup (show), each with Undo. `POST /api/files/series`. Windows: `Views/LibraryView.Series.cs`. *(Code done 2026-12-24; build and check on the phone.)*
-- [ ] **Subtitles saved on the server**: a loaded subtitle file is uploaded and comes back on every device; the selected one turns on by itself; remove. Today `PlayerViewModel` only copies it to the phone's cache. Windows: `Services/SubtitleSync.cs`.
+- [ ] **Subtitles saved on the server**: a loaded subtitle file is uploaded and comes back on every device; the selected one turns on by itself; remove. Windows: `Services/SubtitleSync.cs`. *(Code done 2026-12-24; build and check on the phone.)*
 - [ ] **Mini player inside the app**: shrink the player to a corner and keep browsing the library (picture-in-picture only covers leaving the app).
 - [ ] **Fold Continue Watching**: tapping its title folds the whole section, remembered. (Android already shows 3 with "Show all".)
 
@@ -539,6 +539,7 @@ Notes from Phase 5b:
 - The rules must stay the same as on Windows, or the two apps group differently: `TitleParser` (episode tags, `seriesKey`) = `TitleParser.cs`; `LibraryCard.findEpisode` = `FileCard.ParseEpisode`; `SeriesCard.nextUp` and episode order = `SeriesCard.cs`. Tests: `TitleParserTest`, `LibrarySeriesTest`.
 - Files: `data/library/SeriesCard.kt` (`SeriesCard`, `LibraryEntry` = one grid tile, `LibrarySeries` = grouping, search, sort), `ui/home/SeriesScreen.kt` (show card, page, long-press menu). The page is part of `HomeScreen`, not a route, so it shares its sheets, snackbars and selection.
 - Set by hand: `data/library/SeriesEditing.kt` (checks, episode numbering), `ui/home/SeriesDialogs.kt`, `LibraryRepository.setSeries`. The server's answer has no watch state, so it is saved without loading state into `ProgressSync` (that would wipe resume points). "Automatic" in the episode dialog clears what was set by hand.
+- Subtitles: `data/subtitles/SubtitleSync.kt` (server, cache in `cacheDir/subtitles/<file id>/`; its work outlives the player screen, and changes are sent one at a time in order), `ui/player/SubtitleController.kt` (attaching, choosing, removing). External files are attached one at a time after playback starts and again after a reconnect: that is the only way to know which LibVLC track is which file. Turning subtitles off, or picking an embedded track, means no saved file turns on by itself next time. .srt / .ass / .ssa / .vtt up to 5 MB, 20 per video (server limits). Log: `subtitles.log`.
 - In the selection bar, Select all moved behind "⋮", next to Group as series.
 - Continue Watching, My List and the hero still show single episodes ("Mirzapur · S1 E3"), as on Windows; their long-press menu has "Go to <show>".
 - Sorting: a show counts as its newest / most recently watched episode, and all its sizes together. While selecting, tapping a show selects all its episodes; on the show's page Select all takes the open season.
