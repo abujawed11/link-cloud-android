@@ -80,6 +80,23 @@ sealed interface HomeEvent {
 /** The details sheet's share links: null while loading. */
 data class SharesUi(val fileId: Int = 0, val links: List<ShareLink>? = null, val error: String? = null)
 
+/** Why an action failed, for a snackbar. */
+internal fun errorText(e: Exception): String = when (e) {
+    is ApiException -> e.message ?: "Server error"
+    is IOException -> "Can't reach the server"
+    else -> e.message ?: e.javaClass.simpleName
+}
+
+/** The share sheet's content for a new link. */
+internal fun shareEvent(card: LibraryCard, link: ShareLink): HomeEvent.Share {
+    val url = link.url ?: throw ApiException("The server returned no link")
+    val text = buildString {
+        append(card.displayTitle).append('\n').append(url)
+        link.downloadUrl?.let { append("\nDownload: ").append(it) }
+    }
+    return HomeEvent.Share(card.displayTitle, text)
+}
+
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @ApplicationContext context: Context,
@@ -343,12 +360,7 @@ class HomeViewModel @Inject constructor(
     /** Makes a link and opens the share sheet with it. */
     fun createShare(card: LibraryCard, expiresInSeconds: Long, allowDownload: Boolean) = launchAction("Couldn't create the link") {
         val link = auth.authorized { api.createShare(card.id, expiresInSeconds, allowDownload) }
-        val url = link.url ?: throw ApiException("The server returned no link")
-        val text = buildString {
-            append(card.displayTitle).append('\n').append(url)
-            link.downloadUrl?.let { append("\nDownload: ").append(it) }
-        }
-        _events.emit(HomeEvent.Share(card.displayTitle, text))
+        _events.emit(shareEvent(card, link))
         if (_shares.value.fileId == card.id) loadShares(card.id)
     }
 
@@ -367,12 +379,6 @@ class HomeViewModel @Inject constructor(
                 _events.emit(HomeEvent.Message("$what: ${errorText(e)}"))
             }
         }
-    }
-
-    private fun errorText(e: Exception): String = when (e) {
-        is ApiException -> e.message ?: "Server error"
-        is IOException -> "Can't reach the server"
-        else -> e.message ?: e.javaClass.simpleName
     }
 
     fun signOut() {

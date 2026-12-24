@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
@@ -70,6 +72,9 @@ import com.linkcloud.player.ui.theme.Accent
  * The controls over the video: back and title at the top, ⟲10 / play / 10⟳
  * in the middle, the seek bar and labelled buttons (speed, audio &
  * subtitles, aspect, lock, more) at the bottom.
+ *
+ * On the video's page ([page]) the picture is small: the title is under the
+ * video, and the main settings are icons at the top.
  */
 @Composable
 fun PlayerControls(
@@ -77,7 +82,10 @@ fun PlayerControls(
     /** The loading spinner is on screen (it takes the centre). */
     spinnerShown: Boolean,
     showRemaining: Boolean,
+    page: Boolean,
     onBack: () -> Unit,
+    /** Full screen, or from full screen back to the page. */
+    onFullscreen: () -> Unit,
     onMinimize: () -> Unit,
     onTogglePlay: () -> Unit,
     onSkip: (Long) -> Unit,
@@ -110,7 +118,18 @@ fun PlayerControls(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
-            Text(
+            if (page) {
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { onOpenSheet(PlayerSheet.Tracks) }) {
+                    Icon(Icons.Default.Subtitles, contentDescription = "Audio & Subtitles", tint = Color.White)
+                }
+                IconButton(onClick = { onOpenSheet(PlayerSheet.Speed) }) {
+                    Icon(Icons.Default.Speed, contentDescription = "Speed", tint = Color.White)
+                }
+                IconButton(onClick = { onOpenSheet(PlayerSheet.More) }) {
+                    Icon(Icons.Default.MoreHoriz, contentDescription = "More", tint = Color.White)
+                }
+            } else Text(
                 ui.title,
                 color = Color.White,
                 fontSize = 17.sp,
@@ -122,7 +141,7 @@ fun PlayerControls(
             IconButton(onClick = onMinimize) {
                 Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Mini player", tint = Color.White)
             }
-            IconButton(onClick = onRotate) {
+            if (!page) IconButton(onClick = onRotate) {
                 Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate", tint = Color.White)
             }
         }
@@ -153,8 +172,17 @@ fun PlayerControls(
 
         // ───── Bottom: seek bar + buttons ─────
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-            SeekBar(ui, showRemaining, onSeek, onScrubbing, onToggleRemaining, preview)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) { SeekBar(ui, showRemaining, onSeek, onScrubbing, onToggleRemaining, preview) }
+                IconButton(onClick = onFullscreen, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        if (page) Icons.Default.Fullscreen else Icons.Default.FullscreenExit,
+                        contentDescription = if (page) "Full screen" else "Leave full screen",
+                        tint = Color.White,
+                    )
+                }
+            }
+            if (!page) BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // Upright phone: icon over a short label; wider: icon and label side by side.
                 val compact = maxWidth < 560.dp
                 Row(

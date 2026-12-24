@@ -2,6 +2,7 @@ package com.linkcloud.player.ui.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -208,13 +209,7 @@ fun HomeScreen(
                         event.undoSeries?.let { vm.undoSeries(it) }
                     }
                 }
-                is HomeEvent.Share -> {
-                    val send = Intent(Intent.ACTION_SEND)
-                        .setType("text/plain")
-                        .putExtra(Intent.EXTRA_SUBJECT, event.subject)
-                        .putExtra(Intent.EXTRA_TEXT, event.text)
-                    context.startActivity(Intent.createChooser(send, "Share link"))
-                }
+                is HomeEvent.Share -> context.openShareSheet(event)
             }
         }
     }
@@ -530,6 +525,14 @@ fun HomeScreen(
     shareFor?.let { card ->
         ShareDialog(card, onCreate = { seconds, download -> vm.createShare(card, seconds, download) }, onDismiss = { shareFor = null })
     }
+}
+
+internal fun Context.openShareSheet(event: HomeEvent.Share) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_SUBJECT, event.subject)
+        .putExtra(Intent.EXTRA_TEXT, event.text)
+    startActivity(Intent.createChooser(send, "Share link"))
 }
 
 /** A card with a red outline and a tick while it is selected. */

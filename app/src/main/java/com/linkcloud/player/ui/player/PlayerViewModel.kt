@@ -66,6 +66,8 @@ data class PlayerSettings(
      * 100 for every video (a new player screen = a new ViewModel).
      */
     val volumePercent: Int = 100,
+    /** Videos open in full screen instead of on their page (remembered for every video). */
+    val alwaysFullscreen: Boolean = false,
 )
 
 /** What the prefetch proxy adds to the screen (PLAN.md 6.6). */
@@ -125,7 +127,9 @@ class PlayerViewModel @Inject constructor(
     private val subtitles = SubtitleController(context, viewModelScope, route.fileId, subtitleSync)
 
     private val vlcState = MutableStateFlow(VlcState())
-    private val settings = MutableStateFlow(PlayerSettings())
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    // Read at once: the screen's first layout depends on it.
+    private val settings = MutableStateFlow(PlayerSettings(alwaysFullscreen = prefs.getBoolean(KEY_FULLSCREEN, false)))
     private val status = MutableStateFlow(Status())
     private val stream = MutableStateFlow(StreamUi())
 
@@ -791,6 +795,13 @@ class PlayerViewModel @Inject constructor(
         player?.setSubtitleDelay(ms)
     }
 
+    val alwaysFullscreen: Boolean get() = settings.value.alwaysFullscreen
+
+    fun setAlwaysFullscreen(on: Boolean) {
+        settings.update { it.copy(alwaysFullscreen = on) }
+        prefs.edit().putBoolean(KEY_FULLSCREEN, on).apply()
+    }
+
     /** The current boost, read straight from the settings (ui lags a frame behind). */
     val volumeBoost: Int get() = settings.value.volumePercent
 
@@ -849,6 +860,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private companion object {
+        const val KEY_FULLSCREEN = "player_always_fullscreen"
         const val MAX_RECONNECTS = 3
         const val PROGRESS_INTERVAL_MS = 5_000L
         /** Pauses longer than this resume with a seek (PLAN.md 5.6). */

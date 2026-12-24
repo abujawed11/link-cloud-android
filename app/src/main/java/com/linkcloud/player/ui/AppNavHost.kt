@@ -109,7 +109,10 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
     // must not grow and grab the orientation and system bars on its way out.
     var fullEntryId by rememberSaveable { mutableStateOf<String?>(null) }
     val inPip = rememberIsInPictureInPicture()
-    val showMini = playerOpen && playerEntry?.id != fullEntryId && !inPip // Android's small window shows the video alone
+    // The controller's own current entry: playerEntry can be a frame behind it, and picking
+    // another video on the player's page would flash the mini player for that frame.
+    val currentPlayerId = playerNav.currentBackStackEntry?.id
+    val showMini = playerOpen && currentPlayerId != fullEntryId && !inPip // Android's small window shows the video alone
     val covered = playerOpen && !showMini
     val focus = LocalFocusManager.current
 
@@ -181,6 +184,7 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
                         onBack = ::closePlayer,
                         onMinimize = { fullEntryId = null },
                         onExpand = { focus.clearFocus(); fullEntryId = entry.id },
+                        onPlay = { card -> openPlayer(PlayerRoute(card.id, card.headline, if (card.isResumable) card.positionMs else 0L)) },
                     )
                 }
             }

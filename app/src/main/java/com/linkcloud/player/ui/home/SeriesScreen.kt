@@ -305,7 +305,7 @@ private fun SeriesHeader(show: SeriesCard, onPlay: () -> Unit, onStartOver: () -
 }
 
 @Composable
-private fun SeasonTab(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun SeasonTab(label: String, selected: Boolean, onClick: () -> Unit) {
     Text(
         label,
         fontSize = 14.sp,
@@ -319,12 +319,14 @@ private fun SeasonTab(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
+/** @param nowPlaying marks the episode the player is showing. */
 @Composable
-private fun EpisodeRow(card: LibraryCard, onClick: () -> Unit, onLongClick: () -> Unit) {
+internal fun EpisodeRow(card: LibraryCard, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, nowPlaying: Boolean = false) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(CardShape)
+            .background(if (nowPlaying) SurfaceVariant else Color.Transparent)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -359,7 +361,8 @@ private fun EpisodeRow(card: LibraryCard, onClick: () -> Unit, onLongClick: () -
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp),
             )
-            card.remainingLabel?.let {
+            val status = if (nowPlaying) "Now playing" else card.remainingLabel
+            status?.let {
                 Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = RemainingText, modifier = Modifier.padding(top = 3.dp))
             }
         }

@@ -76,6 +76,7 @@ fun PlayerSheets(
     onSubtitleDelay: (Long) -> Unit,
     onHardware: (Boolean) -> Unit,
     onInfo: (Boolean) -> Unit,
+    onAlwaysFullscreen: (Boolean) -> Unit,
 ) {
     if (sheet == PlayerSheet.None) return
     val state = rememberBottomSheetState(
@@ -100,7 +101,7 @@ fun PlayerSheets(
                 PlayerSheet.Tracks -> TracksSheet(ui, onAudio, onSubtitle, onRemoveSubtitle, onLoadSubtitles = { onDismiss(); onLoadSubtitles() })
                 PlayerSheet.Speed -> SpeedSheet(ui.settings.rate) { onRate(it); onDismiss() }
                 PlayerSheet.Aspect -> AspectSheet(ui.settings.scale) { onScale(it); onDismiss() }
-                PlayerSheet.More -> MoreSheet(ui, showInfo, onAudioDelay, onSubtitleDelay, onHardware, onInfo)
+                PlayerSheet.More -> MoreSheet(ui, showInfo, onAudioDelay, onSubtitleDelay, onHardware, onInfo, onAlwaysFullscreen)
                 PlayerSheet.None -> Unit
             }
         }
@@ -244,6 +245,7 @@ private fun MoreSheet(
     onSubtitleDelay: (Long) -> Unit,
     onHardware: (Boolean) -> Unit,
     onInfo: (Boolean) -> Unit,
+    onAlwaysFullscreen: (Boolean) -> Unit,
 ) {
     SheetTitle("More")
     DelayRow(
@@ -260,6 +262,12 @@ private fun MoreSheet(
         onAudioDelay,
     )
     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Color.White.copy(alpha = 0.08f))
+    SwitchRow(
+        "Always open in full screen",
+        "Skip the page with the video's details when a video starts.",
+        ui.settings.alwaysFullscreen,
+        onAlwaysFullscreen,
+    )
     SwitchRow(
         "Hardware decoding",
         "Turn off if the picture is green, frozen or glitchy (uses more battery).",
