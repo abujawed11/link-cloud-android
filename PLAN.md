@@ -22,7 +22,7 @@ Keep this file up to date: tick the boxes in section 12 and the table below as w
 
 ### In progress (continue here)
 
-**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping, the show page and setting a series by hand are written, and so are **subtitles saved on the server**; build, run the unit tests and check on the phone. Next: the mini player inside the app.
+**Series grouping** (Phase 5b, started 2026-12-24): automatic grouping, the show page and setting a series by hand are written, and so are **subtitles saved on the server**; as is the **mini player inside the app**; build, run the unit tests and check on the phone. Folding Continue Watching is written as well, so all of Phase 5b waits for that check. Next: Phase 6.
 
 Player gesture work, started 2026-12-13 between Phases 5 and 6:
 - [ ] **Volume / brightness indicator** *(code done, committed in 801f7d9 "volume seek view change"; check on the phone)*: a tall bar on the side being swiped (volume right, brightness left) with the level, an icon that follows it, and a fade-out about a second after the finger lifts. The phone's volume buttons on the player screen show the same bar instead of Android's panel (`MainActivity.onVolumeKey`); in picture-in-picture Android's panel stays. The code is in `ui/player/PlayerScreen.kt` (`LevelBar`, `LevelKind`).
@@ -530,8 +530,8 @@ Added to Windows between 2026-12-15 and 2026-12-20, after this plan was written.
 - [ ] **Series grouping**: episodes of a show are one card; it opens the show's page (seasons, episodes, Resume next episode). Shows set by hand on Windows are respected. *(Code done 2026-12-24; build and check on the phone.)*
 - [ ] **Set a series by hand**: Add to a series / Edit episode info / Remove from series (video), Group as series (selection), Rename series / Ungroup (show), each with Undo. `POST /api/files/series`. Windows: `Views/LibraryView.Series.cs`. *(Code done 2026-12-24; build and check on the phone.)*
 - [ ] **Subtitles saved on the server**: a loaded subtitle file is uploaded and comes back on every device; the selected one turns on by itself; remove. Windows: `Services/SubtitleSync.cs`. *(Code done 2026-12-24; build and check on the phone.)*
-- [ ] **Mini player inside the app**: shrink the player to a corner and keep browsing the library (picture-in-picture only covers leaving the app).
-- [ ] **Fold Continue Watching**: tapping its title folds the whole section, remembered. (Android already shows 3 with "Show all".)
+- [ ] **Mini player inside the app**: shrink the player to a corner and keep browsing the library (picture-in-picture only covers leaving the app). *(Code done 2026-12-24; build and check on the phone.)*
+- [ ] **Fold Continue Watching**: tapping its title folds the whole section, remembered. (Android already shows 3 with "Show all".) *(Code done 2026-12-24; build and check on the phone.)*
 
 **Done when:** the phone shows the same shows, with the same episodes in them, as the Windows app, and a subtitle loaded on one is there on the other.
 
@@ -540,6 +540,9 @@ Notes from Phase 5b:
 - Files: `data/library/SeriesCard.kt` (`SeriesCard`, `LibraryEntry` = one grid tile, `LibrarySeries` = grouping, search, sort), `ui/home/SeriesScreen.kt` (show card, page, long-press menu). The page is part of `HomeScreen`, not a route, so it shares its sheets, snackbars and selection.
 - Set by hand: `data/library/SeriesEditing.kt` (checks, episode numbering), `ui/home/SeriesDialogs.kt`, `LibraryRepository.setSeries`. The server's answer has no watch state, so it is saved without loading state into `ProgressSync` (that would wipe resume points). "Automatic" in the episode dialog clears what was set by hand.
 - Subtitles: `data/subtitles/SubtitleSync.kt` (server, cache in `cacheDir/subtitles/<file id>/`; its work outlives the player screen, and changes are sent one at a time in order), `ui/player/SubtitleController.kt` (attaching, choosing, removing). External files are attached one at a time after playback starts and again after a reconnect: that is the only way to know which LibVLC track is which file. Turning subtitles off, or picking an embedded track, means no saved file turns on by itself next time. .srt / .ass / .ssa / .vtt up to 5 MB, 20 per video (server limits). Log: `subtitles.log`.
+- Mini player: the player is no longer a screen of the main NavHost but a layer over it (`AppNavHost`), with a NavHost of its own that holds one entry: `NoPlayerRoute` or `PlayerRoute`. So its ViewModel still lives exactly as long as the video is open. The mini player is the same `PlayerScreen` laid out small (`ui/player/MiniPlayer.kt`): the video view is never re-created or moved in the composition, which is what keeps playback going. No fade on that NavHost: it would keep the old video's sound alive.
+- Back closes the full player, as before; the mini player has its own button (top bar). In the mini player Back, the orientation and the volume buttons are the library's / Android's. Leaving the app still pauses, or goes to picture-in-picture while playing, from the mini player too.
+- The library stays composed under the full player but is not placed (`hiddenWhile`): not drawn, not touchable, and measured at its old size so landscape doesn't disturb its scroll position. `HomeScreen(covered)` turns its Back handling off.
 - In the selection bar, Select all moved behind "⋮", next to Group as series.
 - Continue Watching, My List and the hero still show single episodes ("Mirzapur · S1 E3"), as on Windows; their long-press menu has "Go to <show>".
 - Sorting: a show counts as its newest / most recently watched episode, and all its sizes together. While selecting, tapping a show selects all its episodes; on the show's page Select all takes the open season.

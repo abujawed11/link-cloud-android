@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -101,6 +103,7 @@ import com.linkcloud.player.data.library.LibraryEntry
 import com.linkcloud.player.data.library.LibrarySort
 import com.linkcloud.player.data.library.SeriesCard
 import com.linkcloud.player.data.library.TitleParser
+import com.linkcloud.player.ui.player.LocalMiniPlayerInset
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
 import com.linkcloud.player.ui.theme.TextMuted
@@ -121,12 +124,14 @@ private const val CONTINUE_PREVIEW = 3
  * which opens the show's page ([SeriesPage]) in place of the list.
  *
  * @param onPlay opens the player at a position (0 = from the start).
+ * @param covered the full-size player is on top: Back is the player's.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onPlay: (LibraryCard, startMs: Long) -> Unit,
     onOpenTrash: () -> Unit,
+    covered: Boolean = false,
     vm: HomeViewModel = hiltViewModel(),
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -156,10 +161,12 @@ fun HomeScreen(
     val gridState = rememberLazyGridState()
     val pullState = rememberPullToRefreshState()
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // The mini player, while it is open, counts as part of the bottom edge.
+    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + LocalMiniPlayerInset.current
 
-    LifecycleStartEffect(Unit) {
-        vm.onScreenStarted()
+    // Also when the player on top closes or shrinks.
+    LifecycleStartEffect(covered) {
+        if (!covered) vm.onScreenStarted()
         onStopOrDispose { }
     }
 
@@ -181,9 +188,9 @@ fun HomeScreen(
             openSeriesKey = shown
         }
     }
-    BackHandler(enabled = searchOpen && openShow == null && !ui.selecting) { closeSearch() }
-    BackHandler(enabled = openShow != null && !ui.selecting) { openSeriesKey = null }
-    BackHandler(enabled = ui.selecting) { vm.clearSelection() }
+    BackHandler(enabled = !covered && searchOpen && openShow == null && !ui.selecting) { closeSearch() }
+    BackHandler(enabled = !covered && openShow != null && !ui.selecting) { openSeriesKey = null }
+    BackHandler(enabled = !covered && ui.selecting) { vm.clearSelection() }
 
     // Snackbars (with Undo after a delete) and the share sheet.
     LaunchedEffect(Unit) {
@@ -296,8 +303,14 @@ fun HomeScreen(
                         // Stacked full-width tiles: easy to read and tap on a phone,
                         // and clearly different from the library's video cards.
                         val all = ui.continueWatching
-                        val shown = if (showAllContinue) all else all.take(CONTINUE_PREVIEW)
-                        fullWidth("continue-title") { SectionTitle("Continue Watching") }
+                        val shown = when {
+                            ui.continueFolded -> emptyList()
+                            showAllContinue -> all
+                            else -> all.take(CONTINUE_PREVIEW)
+                        }
+                        fullWidth("continue-title") {
+                            ContinueHeader(all.size, folded = ui.continueFolded, onToggle = vm::toggleContinueFolded)
+                        }
                         shown.forEach { card ->
                             fullWidth("continue-${card.id}") {
                                 Selectable(card.id in ui.selection) {
@@ -310,7 +323,7 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        if (all.size > CONTINUE_PREVIEW) {
+                        if (all.size > CONTINUE_PREVIEW && !ui.continueFolded) {
                             fullWidth("continue-more") {
                                 TextButton(onClick = { showAllContinue = !showAllContinue }) {
                                     Text(
@@ -556,6 +569,26 @@ private fun Modifier.fullBleed(side: Dp): Modifier = layout { measurable, constr
 @Composable
 private fun SectionTitle(title: String, modifier: Modifier = Modifier) {
     Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = modifier)
+}
+
+/** "Continue Watching 5 ⌃": a tap folds the section away, or opens it again. */
+@Composable
+private fun ContinueHeader(count: Int, folded: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = if (folded) "Show" else "Hide", onClick = onToggle)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionTitle("Continue Watching")
+        Text("  $count", fontSize = 14.sp, color = TextMuted, modifier = Modifier.weight(1f))
+        Icon(
+            if (folded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+            contentDescription = if (folded) "Folded" else "Open",
+            tint = TextSecondary,
+        )
+    }
 }
 
 /** A titled row that scrolls sideways, edge to edge. */

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
@@ -77,6 +78,7 @@ fun PlayerControls(
     spinnerShown: Boolean,
     showRemaining: Boolean,
     onBack: () -> Unit,
+    onMinimize: () -> Unit,
     onTogglePlay: () -> Unit,
     onSkip: (Long) -> Unit,
     onSeek: (Long) -> Unit,
@@ -100,7 +102,7 @@ fun PlayerControls(
             )
             .windowInsetsPadding(WindowInsets.displayCutout),
     ) {
-        // ───── Top: back, title, rotate ─────
+        // ───── Top: back, title, mini player, rotate ─────
         Row(
             Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -117,6 +119,9 @@ fun PlayerControls(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 4.dp),
             )
+            IconButton(onClick = onMinimize) {
+                Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Mini player", tint = Color.White)
+            }
             IconButton(onClick = onRotate) {
                 Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate", tint = Color.White)
             }

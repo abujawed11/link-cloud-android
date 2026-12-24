@@ -133,9 +133,21 @@ private fun isInPip(activity: Activity?): Boolean = activity?.isInPictureInPictu
  *   quickly to stack: +20, +30…)
  * - drag sideways: scrub; drag up/down on the right: volume, on the left: brightness
  * - pinch: Fit ⇄ Crop; long-press: 2x speed while held
+ *
+ * With [mini] the same screen is laid out small over the library, showing the
+ * video and [MiniPlayerOverlay]. The video view stays where it is in the
+ * composition, so shrinking and growing never interrupts playback.
+ *
+ * @param onBack closes the player.
  */
 @Composable
-fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
+fun PlayerScreen(
+    mini: Boolean,
+    onBack: () -> Unit,
+    onMinimize: () -> Unit,
+    onExpand: () -> Unit,
+    vm: PlayerViewModel = hiltViewModel(),
+) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -209,12 +221,14 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
         if (uri != null) vm.addSubtitleFile(uri) { message -> scope.launch { snackbar.showSnackbar(message) } }
     }
 
-    PlayerWindowEffect(activity, landscape = landscape, keepScreenOn = ui.playingOrHeld)
-    val inPipNow by rememberUpdatedState(isInPip(activity))
+    // In the mini player the window is the library's: its orientation, system bars and brightness.
+    if (!mini) PlayerWindowEffect(activity, landscape = landscape)
+    KeepScreenOn(activity, ui.playingOrHeld)
+    val smallNow by rememberUpdatedState(mini || isInPip(activity))
     DisposableEffect(activity) {
         val main = activity as? MainActivity
-        main?.onVolumeKey = { up ->
-            if (inPipNow) {
+        val onKey: (Boolean) -> Boolean = { up ->
+            if (smallNow) {
                 false // the small window can't show the bar: Android's panel
             } else {
                 val atMax = audio.getStreamVolume(AudioManager.STREAM_MUSIC) >= systemMax()
@@ -236,7 +250,9 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                 true
             }
         }
-        onDispose { main?.onVolumeKey = null }
+        main?.onVolumeKey = onKey
+        // Another video may have taken over already (picked while this one was in the mini player).
+        onDispose { if (main?.onVolumeKey === onKey) main.onVolumeKey = null }
     }
     val inPip = rememberPictureInPicture(ui.vlc.playing, ui.vlc.videoWidth, ui.vlc.videoHeight) { control ->
         when (control) {
@@ -245,21 +261,31 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             PipControl.Forward -> vm.skip(SKIP_SECONDS * 1000L)
         }
     }
-    // The small window shows only the video.
-    LaunchedEffect(inPip) {
-        if (inPip) {
+    // The small window shows only the video; the mini player adds its own few buttons.
+    val showMini = mini && !inPip
+    val small = mini || inPip
+    LaunchedEffect(small) {
+        if (small) {
             sheet = PlayerSheet.None
             controlsVisible = false
+            dragMode = DragMode.None
+        } else {
+            controlsVisible = true
         }
     }
     // Leaving the app pauses (decided 2026-12-13), unless it went into
     // picture-in-picture: that only pauses the activity, it doesn't stop it.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.pause() }
 
-    BackHandler(enabled = locked || sheet != PlayerSheet.None) {
-        when {
-            sheet != PlayerSheet.None -> sheet = PlayerSheet.None
-            else -> lockHintVisible = true
+    // In the mini player Back belongs to the library. Composed anew each time
+    // the player grows, so it comes before the library's own back handling.
+    if (!mini) {
+        BackHandler {
+            when {
+                sheet != PlayerSheet.None -> sheet = PlayerSheet.None
+                locked -> lockHintVisible = true
+                else -> onBack()
+            }
         }
     }
 
@@ -322,7 +348,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (!inPip) {
+        if (!small) {
             // ───────── Gesture layer ─────────
             val edgePx = with(density) { 48.dp.toPx() } // leave the system's edge swipes alone
             Box(
@@ -492,7 +518,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
 
             // The volume / brightness bar, on the side it belongs to.
             AnimatedVisibility(
-                visible = levelShown && !inPip,
+                visible = levelShown,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -525,11 +551,11 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                     ui.loading -> "Loading…"
                     else -> ui.stream.netText ?: "Buffering… ${ui.buffering?.toInt() ?: 0}%"
                 }
-                if (!inPip) Text(text, color = Color.White, modifier = Modifier.padding(top = 12.dp))
+                if (!small) Text(text, color = Color.White, modifier = Modifier.padding(top = 12.dp))
             }
         }
 
-        if (!inPip) {
+        if (!small) {
             if (showInfo && ui.vlc.info.isNotEmpty()) {
                 Column(
                     Modifier
@@ -557,6 +583,7 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
                     spinnerShown = spinnerShown,
                     showRemaining = showRemaining,
                     onBack = onBack,
+                    onMinimize = onMinimize,
                     onTogglePlay = { vm.togglePlay(); touchCount++ },
                     onSkip = { vm.skip(it); touchCount++ },
                     onSeek = { vm.seekTo(it); touchCount++ },
@@ -596,7 +623,9 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             }
         }
 
-        ui.error?.let { message ->
+        if (showMini) MiniPlayerOverlay(ui, onExpand = onExpand, onTogglePlay = vm::togglePlay, onClose = onBack)
+
+        ui.error?.takeIf { !showMini }?.let { message ->
             ErrorPanel(
                 message = message,
                 canTrySoftware = ui.canTrySoftware,
@@ -606,11 +635,11 @@ fun PlayerScreen(onBack: () -> Unit, vm: PlayerViewModel = hiltViewModel()) {
             )
         }
 
-        if (!inPip) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+        if (!small) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
     }
 
     PlayerSheets(
-        sheet = if (inPip) PlayerSheet.None else sheet,
+        sheet = if (small) PlayerSheet.None else sheet,
         ui = ui,
         showInfo = showInfo,
         onDismiss = { sheet = PlayerSheet.None },
@@ -853,12 +882,12 @@ private fun setBrightness(activity: Activity?, level: Float) {
 }
 
 /**
- * While the player is open: landscape (or portrait after Rotate), system bars
- * hidden, screen on while playing. Restored when leaving, including the
+ * While the player is full size: landscape (or portrait after Rotate) and
+ * system bars hidden. Restored when it closes or shrinks, including the
  * screen brightness a gesture may have changed.
  */
 @Composable
-private fun PlayerWindowEffect(activity: Activity?, landscape: Boolean, keepScreenOn: Boolean) {
+private fun PlayerWindowEffect(activity: Activity?, landscape: Boolean) {
     activity ?: return
     DisposableEffect(activity) {
         val window = activity.window
@@ -868,7 +897,6 @@ private fun PlayerWindowEffect(activity: Activity?, landscape: Boolean, keepScre
         controller.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             controller.show(WindowInsetsCompat.Type.systemBars())
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             window.attributes = window.attributes.apply {
                 screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
@@ -880,9 +908,14 @@ private fun PlayerWindowEffect(activity: Activity?, landscape: Boolean, keepScre
             if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         onDispose { }
     }
-    DisposableEffect(activity, keepScreenOn) {
-        if (keepScreenOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { }
+}
+
+/** The screen stays on while a video plays, full size or mini. */
+@Composable
+private fun KeepScreenOn(activity: Activity?, on: Boolean) {
+    activity ?: return
+    DisposableEffect(activity, on) {
+        if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { if (on) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 }

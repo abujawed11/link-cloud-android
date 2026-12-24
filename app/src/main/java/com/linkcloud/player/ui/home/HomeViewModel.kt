@@ -47,6 +47,8 @@ data class HomeUi(
     /** Most recent Continue Watching item, else the newest video. Hidden while searching. */
     val hero: LibraryCard? = null,
     val continueWatching: List<LibraryCard> = emptyList(),
+    /** Only its title shows (tapping it folds and unfolds; remembered). */
+    val continueFolded: Boolean = false,
     val favorites: List<LibraryCard> = emptyList(),
     /** "My Library": every show and other file (or the search results), sorted. */
     val grid: List<LibraryEntry> = emptyList(),
@@ -90,6 +92,7 @@ class HomeViewModel @Inject constructor(
     private val query = MutableStateFlow("")
     private val sort = MutableStateFlow(LibrarySort.RecentlyAdded)
     private val selection = MutableStateFlow<Set<Int>>(emptySet())
+    private val continueFolded = MutableStateFlow(false)
     private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
     private val _shares = MutableStateFlow(SharesUi())
@@ -98,7 +101,7 @@ class HomeViewModel @Inject constructor(
     /** For the account button's initial and menu. */
     val accountEmail: String? = auth.account?.email
 
-    val ui: StateFlow<HomeUi> = combine(library.state, query, sort, selection) { lib, q, s, selected ->
+    val ui: StateFlow<HomeUi> = combine(library.state, query, sort, selection, continueFolded) { lib, q, s, selected, folded ->
         val searching = q.isNotBlank()
         val continueWatching = LibraryOrdering.continueWatching(lib.cards)
         val series = LibrarySeries.group(lib.cards)
@@ -111,6 +114,7 @@ class HomeViewModel @Inject constructor(
             sort = s,
             hero = if (searching) null else continueWatching.firstOrNull() ?: lib.cards.firstOrNull { it.file.isVideo },
             continueWatching = if (searching) emptyList() else continueWatching,
+            continueFolded = folded,
             favorites = if (searching) emptyList() else LibraryOrdering.favorites(lib.cards),
             grid = LibrarySeries.entries(lib.cards, series, q, s),
             series = series,
@@ -124,7 +128,10 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { prefs.getString(KEY_SORT, null) }
+            val (saved, folded) = withContext(Dispatchers.IO) {
+                prefs.getString(KEY_SORT, null) to prefs.getBoolean(KEY_CONTINUE_FOLDED, false)
+            }
+            continueFolded.value = folded
             LibrarySort.entries.firstOrNull { it.name == saved }?.let { sort.value = it }
         }
         auth.account?.let { account -> viewModelScope.launch { library.open(account) } }
@@ -137,6 +144,12 @@ class HomeViewModel @Inject constructor(
     fun setSort(value: LibrarySort) {
         sort.value = value
         viewModelScope.launch(Dispatchers.IO) { prefs.edit().putString(KEY_SORT, value.name).apply() }
+    }
+
+    fun toggleContinueFolded() {
+        val folded = !continueFolded.value
+        continueFolded.value = folded
+        viewModelScope.launch(Dispatchers.IO) { prefs.edit().putBoolean(KEY_CONTINUE_FOLDED, folded).apply() }
     }
 
     fun refresh() {
@@ -372,5 +385,6 @@ class HomeViewModel @Inject constructor(
 
     private companion object {
         const val KEY_SORT = "library_sort"
+        const val KEY_CONTINUE_FOLDED = "continue_watching_folded"
     }
 }

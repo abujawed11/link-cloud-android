@@ -34,6 +34,19 @@ enum class PipControl { Rewind, PlayPause, Forward }
 private const val ACTION_PIP_CONTROL = "com.linkcloud.player.PIP_CONTROL"
 private const val EXTRA_CONTROL = "control"
 
+/** Whether the app is in Android's picture-in-picture window right now. */
+@Composable
+fun rememberIsInPictureInPicture(): Boolean {
+    val activity = LocalActivity.current as? ComponentActivity ?: return false
+    var inPip by remember { mutableStateOf(activity.isInPictureInPictureMode) }
+    DisposableEffect(activity) {
+        val listener = Consumer<PictureInPictureModeChangedInfo> { inPip = it.isInPictureInPictureMode }
+        activity.addOnPictureInPictureModeChangedListener(listener)
+        onDispose { activity.removeOnPictureInPictureModeChangedListener(listener) }
+    }
+    return inPip
+}
+
 /**
  * Picture-in-picture for the player (PLAN.md 5.7): leaving the app with Home
  * while a video plays shrinks it into a small window instead of pausing it
@@ -55,15 +68,12 @@ fun rememberPictureInPicture(
     val supported = remember(activity) {
         activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
-    var inPip by remember { mutableStateOf(activity.isInPictureInPictureMode) }
+    val inPip = rememberIsInPictureInPicture()
     val control by rememberUpdatedState(onControl)
     val playingNow by rememberUpdatedState(playing)
     val size by rememberUpdatedState(videoWidth to videoHeight)
 
     DisposableEffect(activity) {
-        val modeListener = Consumer<PictureInPictureModeChangedInfo> { inPip = it.isInPictureInPictureMode }
-        activity.addOnPictureInPictureModeChangedListener(modeListener)
-
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 PipControl.entries.getOrNull(intent.getIntExtra(EXTRA_CONTROL, -1))?.let { control(it) }
@@ -77,7 +87,8 @@ fun rememberPictureInPicture(
         )
 
         // Android 8-11: no auto-enter, so enter when the user leaves with Home.
-        (activity as? MainActivity)?.onUserLeave = {
+        val main = activity as? MainActivity
+        val onLeave: () -> Unit = {
             if (supported && playingNow && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 try {
                     activity.enterPictureInPictureMode(pipParams(activity, true, size.first, size.second))
@@ -86,14 +97,15 @@ fun rememberPictureInPicture(
                 }
             }
         }
+        main?.onUserLeave = onLeave
 
         onDispose {
-            activity.removeOnPictureInPictureModeChangedListener(modeListener)
             try {
                 activity.unregisterReceiver(receiver)
             } catch (_: IllegalArgumentException) {
             }
-            (activity as? MainActivity)?.onUserLeave = null
+            // Another video may have taken over already (picked while this one was in the mini player).
+            if (main?.onUserLeave === onLeave) main.onUserLeave = null
             // Off the player screen, Home must not shrink the app into a window.
             if (supported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 runCatching {

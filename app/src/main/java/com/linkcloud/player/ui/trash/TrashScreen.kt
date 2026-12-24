@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.ui.common.formatSize
 import com.linkcloud.player.ui.home.Thumbnail
+import com.linkcloud.player.ui.player.LocalMiniPlayerInset
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
 import com.linkcloud.player.ui.theme.Danger
@@ -78,7 +79,8 @@ fun TrashScreen(onBack: () -> Unit, vm: TrashViewModel = hiltViewModel()) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
-    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // The mini player, while it is open, counts as part of the bottom edge.
+    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + LocalMiniPlayerInset.current
 
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbar.showSnackbar(it) }

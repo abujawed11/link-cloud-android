@@ -1,12 +1,30 @@
 package com.linkcloud.player.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -16,13 +34,20 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.auth.AuthState
 import com.linkcloud.player.data.library.LiveEvents
 import com.linkcloud.player.ui.home.HomeScreen
 import com.linkcloud.player.ui.login.LoginScreen
+import com.linkcloud.player.ui.player.LocalMiniPlayerInset
+import com.linkcloud.player.ui.player.MiniPlayerHeight
+import com.linkcloud.player.ui.player.MiniPlayerMargin
+import com.linkcloud.player.ui.player.MiniPlayerWidth
 import com.linkcloud.player.ui.player.PlayerScreen
+import com.linkcloud.player.ui.player.rememberIsInPictureInPicture
 import com.linkcloud.player.ui.trash.TrashScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +58,9 @@ import javax.inject.Inject
 @Serializable object LoginRoute
 @Serializable object HomeRoute
 @Serializable object TrashRoute
+
+/** The player's layer with no video open. */
+@Serializable object NoPlayerRoute
 
 /** @param startMs where to start (0 = from the beginning). */
 @Serializable data class PlayerRoute(val fileId: Int, val title: String, val startMs: Long)
@@ -55,6 +83,11 @@ class AppViewModel @Inject constructor(auth: AuthRepository, private val live: L
  * Login ⇄ library follows [AuthState]: signing in opens the library, and a
  * session that ends (Sign out, or expired and not renewable) returns to the
  * login screen from wherever the user is.
+ *
+ * The player is a layer of its own over the library, with its own NavHost, so
+ * it can shrink to the mini player and keep playing while the library is
+ * browsed. That NavHost only ever holds one entry ([NoPlayerRoute] or a
+ * [PlayerRoute]); replacing it closes the video that was open.
  */
 @Composable
 fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
@@ -68,7 +101,34 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
     // Chosen once; later changes navigate (below).
     val start = remember { if (auth is AuthState.SignedIn) HomeRoute else LoginRoute }
 
-    LaunchedEffect(auth) { followAuth(nav, auth) }
+    val playerNav = rememberNavController()
+    val playerEntry by playerNav.currentBackStackEntryAsState()
+    val playerOpen = playerEntry?.destination?.hasRoute<PlayerRoute>() == true
+    // Which entry of playerNav is full size; any other is (in) the mini player. Not
+    // a plain "mini" flag: a video being replaced stays composed for a moment, and
+    // must not grow and grab the orientation and system bars on its way out.
+    var fullEntryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val inPip = rememberIsInPictureInPicture()
+    val showMini = playerOpen && playerEntry?.id != fullEntryId && !inPip // Android's small window shows the video alone
+    val covered = playerOpen && !showMini
+    val focus = LocalFocusManager.current
+
+    fun showInPlayer(route: Any) = playerNav.navigate(route) { popUpTo(playerNav.graph.id) { inclusive = true } }
+
+    fun openPlayer(route: PlayerRoute) {
+        focus.clearFocus() // the search box's keyboard
+        // The video in the mini player, picked again to go on watching: just bring it back.
+        val open = playerNav.currentBackStackEntry?.takeIf { it.destination.hasRoute<PlayerRoute>() }?.toRoute<PlayerRoute>()
+        if (open?.fileId != route.fileId || route.startMs <= 0) showInPlayer(route)
+        fullEntryId = playerNav.currentBackStackEntry?.id
+    }
+
+    fun closePlayer() = showInPlayer(NoPlayerRoute)
+
+    LaunchedEffect(auth) {
+        if (auth is AuthState.SignedOut && playerOpen) closePlayer()
+        followAuth(nav, auth)
+    }
 
     // Signed in and on screen: listen for library changes. Off screen, or
     // signed out: no connection.
@@ -77,20 +137,71 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
         onStopOrDispose { vm.stopLive() }
     }
 
-    NavHost(navController = nav, startDestination = start) {
-        composable<LoginRoute> { LoginScreen() }
-        composable<HomeRoute> {
-            HomeScreen(
-                onPlay = { card, startMs -> nav.navigate(PlayerRoute(card.id, card.headline, startMs)) },
-                onOpenTrash = { nav.navigate(TrashRoute) },
-            )
+    Box(Modifier.fillMaxSize()) {
+        val inset = if (showMini) MiniPlayerHeight + MiniPlayerMargin else 0.dp
+        CompositionLocalProvider(LocalMiniPlayerInset provides inset) {
+            NavHost(navController = nav, startDestination = start, modifier = Modifier.hiddenWhile(covered)) {
+                composable<LoginRoute> { LoginScreen() }
+                composable<HomeRoute> {
+                    HomeScreen(
+                        onPlay = { card, startMs -> openPlayer(PlayerRoute(card.id, card.headline, startMs)) },
+                        onOpenTrash = { nav.navigate(TrashRoute) },
+                        covered = covered,
+                    )
+                }
+                composable<TrashRoute> {
+                    TrashScreen(onBack = { nav.popBackStack() })
+                }
+            }
         }
-        composable<TrashRoute> {
-            TrashScreen(onBack = { nav.popBackStack() })
+
+        Box(
+            if (showMini) {
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(MiniPlayerMargin)
+                    .size(MiniPlayerWidth, MiniPlayerHeight)
+            } else {
+                Modifier.fillMaxSize()
+            },
+        ) {
+            NavHost(
+                navController = playerNav,
+                startDestination = NoPlayerRoute,
+                modifier = Modifier.fillMaxSize(),
+                // At once: a fade would hold on to the old video (and its sound) for its length.
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+            ) {
+                composable<NoPlayerRoute> { }
+                composable<PlayerRoute> { entry ->
+                    PlayerScreen(
+                        mini = entry.id != fullEntryId,
+                        onBack = ::closePlayer,
+                        onMinimize = { fullEntryId = null },
+                        onExpand = { focus.clearFocus(); fullEntryId = entry.id },
+                    )
+                }
+            }
         }
-        composable<PlayerRoute> {
-            PlayerScreen(onBack = { nav.popBackStack() })
-        }
+    }
+}
+
+private class LastConstraints(var value: Constraints? = null)
+
+/**
+ * Keeps the library alive under the full-size player without drawing it or
+ * letting it be touched. It also keeps the size it had, so the player's
+ * landscape doesn't reflow the grid and lose the scroll position.
+ */
+@Composable
+private fun Modifier.hiddenWhile(hidden: Boolean): Modifier {
+    val last = remember { LastConstraints() }
+    return layout { measurable, constraints ->
+        if (!hidden || last.value == null) last.value = constraints
+        val placeable = measurable.measure(last.value ?: constraints)
+        layout(constraints.maxWidth, constraints.maxHeight) { if (!hidden) placeable.place(0, 0) }
     }
 }
 
