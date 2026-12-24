@@ -100,6 +100,7 @@ import com.linkcloud.player.data.library.LibraryCard
 import com.linkcloud.player.data.library.LibraryEntry
 import com.linkcloud.player.data.library.LibrarySort
 import com.linkcloud.player.data.library.SeriesCard
+import com.linkcloud.player.data.library.TitleParser
 import com.linkcloud.player.ui.theme.Accent
 import com.linkcloud.player.ui.theme.Background
 import com.linkcloud.player.ui.theme.TextMuted
@@ -143,7 +144,12 @@ fun HomeScreen(
     // The open show's page (null = the library) and its season tab.
     var openSeriesKey by rememberSaveable { mutableStateOf<String?>(null) }
     var openSeason by rememberSaveable { mutableStateOf<Int?>(null) }
-    val openShow = openSeriesKey?.let { ui.series[it] }
+    // "Rename series": the key the open page moves to once the new name is saved (and back, on Undo).
+    var followSeriesKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val openShow = openSeriesKey?.let { key -> ui.series[key] ?: followSeriesKey?.let { ui.series[it] } }
+    var editEpisodeFor by remember { mutableStateOf<LibraryCard?>(null) }
+    var groupFor by remember { mutableStateOf<List<LibraryCard>?>(null) }
+    var renameSeriesFor by remember { mutableStateOf<SeriesCard?>(null) }
     val shownSeason = openShow?.let { show -> openSeason?.takeIf { it in show.seasons } ?: show.nextUp.episode?.seasonNumber ?: 1 }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -164,10 +170,16 @@ fun HomeScreen(
     fun openSeries(show: SeriesCard) {
         openSeason = show.nextUp.episode?.seasonNumber
         openSeriesKey = show.key
+        followSeriesKey = null
     }
-    // Its last episode was deleted, or it was renamed or ungrouped on another device: back to the library.
-    LaunchedEffect(ui.loaded, openSeriesKey, openShow == null) {
-        if (ui.loaded && openShow == null) openSeriesKey = null
+    // Renamed here: the page follows. Its last episode was deleted, or it was
+    // ungrouped or renamed on another device: back to the library.
+    LaunchedEffect(ui.loaded, openSeriesKey, openShow?.key) {
+        val shown = openShow?.key
+        if (ui.loaded && openSeriesKey != null && shown != openSeriesKey) {
+            followSeriesKey = if (shown != null) openSeriesKey else null
+            openSeriesKey = shown
+        }
     }
     BackHandler(enabled = searchOpen && openShow == null && !ui.selecting) { closeSearch() }
     BackHandler(enabled = openShow != null && !ui.selecting) { openSeriesKey = null }
@@ -181,10 +193,13 @@ fun HomeScreen(
                     snackbar.currentSnackbarData?.dismiss()
                     val result = snackbar.showSnackbar(
                         event.text,
-                        actionLabel = if (event.undoTrash != null) "Undo" else null,
-                        duration = if (event.undoTrash != null) SnackbarDuration.Long else SnackbarDuration.Short,
+                        actionLabel = if (event.canUndo) "Undo" else null,
+                        duration = if (event.canUndo) SnackbarDuration.Long else SnackbarDuration.Short,
                     )
-                    if (result == SnackbarResult.ActionPerformed) event.undoTrash?.let(vm::undoTrash)
+                    if (result == SnackbarResult.ActionPerformed) {
+                        event.undoTrash?.let { vm.undoTrash(it) }
+                        event.undoSeries?.let { vm.undoSeries(it) }
+                    }
                 }
                 is HomeEvent.Share -> {
                     val send = Intent(Intent.ACTION_SEND)
@@ -381,6 +396,7 @@ fun HomeScreen(
                     onFavorite = vm::favoriteSelected,
                     onWatched = vm::watchedSelected,
                     onDelete = vm::trashSelected,
+                    onGroup = { groupFor = vm.selectedVideos() },
                     onSelectAll = {
                         vm.selectAll(
                             if (openShow != null && shownSeason != null) openShow.season(shownSeason)
@@ -437,6 +453,8 @@ fun HomeScreen(
                 openSeries = card.episode?.let { ui.series[it.seriesKey] }
                     ?.takeIf { openShow == null }
                     ?.let { show -> { openSeries(show) } },
+                editEpisode = { editEpisodeFor = card },
+                removeFromSeries = { vm.removeFromSeries(card) },
             ),
             onDismiss = { actionsFor = null },
         )
@@ -451,9 +469,37 @@ fun HomeScreen(
                 setFavorite = { vm.setSeriesFavorite(show, it) },
                 setWatched = { vm.setSeriesWatched(show, it) },
                 select = { vm.toggleSelected(show) },
+                rename = { renameSeriesFor = show },
+                ungroup = { vm.ungroupSeries(show) },
                 delete = { vm.trash(show.episodes.map { it.id }) },
             ),
             onDismiss = { seriesActionsFor = null },
+        )
+    }
+    editEpisodeFor?.let { card ->
+        EpisodeDialog(
+            card = card,
+            series = ui.series,
+            onSave = { name, season, episode -> vm.setEpisode(card, name, season, episode) },
+            onReset = { vm.resetSeries(card) },
+            onDismiss = { editEpisodeFor = null },
+        )
+    }
+    groupFor?.let { videos ->
+        GroupSeriesDialog(
+            videos,
+            onSave = { name, season -> vm.groupAsSeries(videos, name, season) },
+            onDismiss = { groupFor = null },
+        )
+    }
+    renameSeriesFor?.let { show ->
+        RenameSeriesDialog(
+            show,
+            onSave = { name ->
+                followSeriesKey = TitleParser.seriesKey(name)
+                vm.renameSeries(show, name)
+            },
+            onDismiss = { renameSeriesFor = null },
         )
     }
     detailsFor?.let { card ->

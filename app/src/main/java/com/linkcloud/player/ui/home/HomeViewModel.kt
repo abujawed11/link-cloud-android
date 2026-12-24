@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.api.ApiException
+import com.linkcloud.player.data.api.SeriesAssignment
 import com.linkcloud.player.data.api.ShareLink
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.library.LibraryCard
@@ -14,6 +15,7 @@ import com.linkcloud.player.data.library.LibraryRepository
 import com.linkcloud.player.data.library.LibrarySeries
 import com.linkcloud.player.data.library.LibrarySort
 import com.linkcloud.player.data.library.SeriesCard
+import com.linkcloud.player.data.library.SeriesEditing
 import com.linkcloud.player.data.progress.ProgressSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -60,8 +62,14 @@ data class HomeUi(
 
 /** One-off things for the screen to show or do. */
 sealed interface HomeEvent {
-    /** A snackbar; [undoTrash] = ids to restore if the user taps Undo. */
-    data class Message(val text: String, val undoTrash: List<Int>? = null) : HomeEvent
+    /** A snackbar; with Undo when there is something to put back: [undoTrash] = ids to restore, [undoSeries] = the shows set before. */
+    data class Message(
+        val text: String,
+        val undoTrash: List<Int>? = null,
+        val undoSeries: List<SeriesAssignment>? = null,
+    ) : HomeEvent {
+        val canUndo: Boolean get() = undoTrash != null || undoSeries != null
+    }
 
     /** Open the Android share sheet. */
     data class Share(val subject: String, val text: String) : HomeEvent
@@ -191,6 +199,64 @@ class HomeViewModel @Inject constructor(
 
     fun undoTrash(ids: List<Int>) = launchAction("Restore failed") {
         library.restore(ids)
+    }
+
+    // ───────────────────────── Series set by hand ─────────────────────────
+    // Saved on the server for every device; each with Undo.
+
+    /** "Add to a series" / "Edit episode info". */
+    fun setEpisode(card: LibraryCard, name: String, season: Int?, episode: Int?) =
+        applySeries(listOf(card), listOf(SeriesAssignment(card.id, name.trim(), season, episode))) {
+            "Saved as ${library.find(card.id)?.displayTitle ?: name}"
+        }
+
+    /** Forgets what was set by hand: the name decides again. */
+    fun resetSeries(card: LibraryCard) =
+        applySeries(listOf(card), listOf(SeriesAssignment(card.id, null, null, null))) {
+            val now = library.find(card.id)
+            if (now?.episode != null) "Back to automatic: ${now.displayTitle}" else "Back to automatic: not in a series"
+        }
+
+    /** The video shows on its own, even if its name reads as an episode. */
+    fun removeFromSeries(card: LibraryCard) =
+        applySeries(listOf(card), listOf(SeriesAssignment(card.id, "", null, null))) { "Removed from ${card.episode?.series ?: "the series"}" }
+
+    fun groupAsSeries(cards: List<LibraryCard>, name: String, season: Int?) {
+        val items = SeriesEditing.planGroup(cards, name, season, ui.value.series)
+        applySeries(cards, items) {
+            selection.value = emptySet()
+            if (items.size == 1) "Added to ${name.trim()}" else "Grouped ${items.size} videos as ${name.trim()}"
+        }
+    }
+
+    fun renameSeries(show: SeriesCard, name: String) {
+        if (name.trim() == show.name) return
+        applySeries(show.episodes, SeriesEditing.planRename(show, name)) { "Renamed series to ${name.trim()}" }
+    }
+
+    fun ungroupSeries(show: SeriesCard) =
+        applySeries(show.episodes, show.episodes.map { SeriesAssignment(it.id, "", null, null) }) {
+            "Ungrouped ${show.name} into ${show.episodes.size} videos"
+        }
+
+    fun undoSeries(before: List<SeriesAssignment>) = launchAction("Undo failed") {
+        library.setSeries(before)
+        message("Undone")
+    }
+
+    private fun applySeries(cards: List<LibraryCard>, items: List<SeriesAssignment>, done: () -> String) =
+        launchAction("Couldn't save the series") {
+            val ids = items.mapTo(HashSet()) { it.fileId }
+            val before = cards.filter { it.id in ids }.map { SeriesAssignment.current(it.file) }
+            library.setSeries(items)
+            _events.emit(HomeEvent.Message(done(), undoSeries = before))
+        }
+
+    /** The selected videos for "Group as series"; null (and a message) when there are none. */
+    fun selectedVideos(): List<LibraryCard>? {
+        val videos = SeriesEditing.videosInOrder(selectedCards())
+        if (videos.isEmpty()) message("Only videos can be grouped into a series.")
+        return videos.takeIf { it.isNotEmpty() }
     }
 
     // ───────────────────────── Multi-select ─────────────────────────

@@ -83,6 +83,18 @@ data class FileItem(
         get() = mimeType.isNullOrEmpty() || isVideo || isAudio || mimeType == "application/octet-stream"
 }
 
+/**
+ * One file's show, set by hand. [seriesName]: null = automatic (read from the
+ * name), "" = not part of any show, text = in this show. Season and episode:
+ * null = from the name.
+ */
+data class SeriesAssignment(val fileId: Int, val seriesName: String?, val season: Int?, val episode: Int?) {
+    companion object {
+        /** What the file has now, for Undo. */
+        fun current(file: FileItem) = SeriesAssignment(file.id, file.seriesName, file.seriesSeason, file.seriesEpisode)
+    }
+}
+
 /** A share link (port of the Windows app's Models/ShareLink.cs). */
 @Serializable
 data class ShareLink(

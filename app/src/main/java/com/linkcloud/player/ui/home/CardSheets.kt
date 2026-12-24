@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Replay
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +102,9 @@ class CardActions(
     val select: () -> Unit,
     /** Opens the episode's show; null when it isn't an episode or its show is already open. */
     val openSeries: (() -> Unit)? = null,
+    /** "Add to a series" / "Edit episode info" (videos only). */
+    val editEpisode: () -> Unit,
+    val removeFromSeries: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -184,6 +191,14 @@ fun CardActionsSheet(card: LibraryCard, actions: CardActions, onDismiss: () -> U
             ActionRow(Icons.Default.Share, "Share link", onClick = close(actions.share))
             ActionRow(Icons.Default.Info, "Details", onClick = close(actions.details))
             ActionRow(Icons.Default.Edit, "Rename", onClick = close(actions.rename))
+            if (card.file.isVideo) {
+                if (card.episode != null) {
+                    ActionRow(Icons.Default.VideoLibrary, "Edit episode info", onClick = close(actions.editEpisode))
+                    ActionRow(Icons.Default.Close, "Remove from series", onClick = close(actions.removeFromSeries))
+                } else {
+                    ActionRow(Icons.Default.VideoLibrary, "Add to a series", onClick = close(actions.editEpisode))
+                }
+            }
             ActionRow(Icons.Default.CheckCircleOutline, "Select", onClick = close(actions.select))
             ActionRow(Icons.Default.Delete, "Delete", color = Danger, onClick = close(actions.delete))
         }
@@ -421,7 +436,7 @@ fun ShareDialog(card: LibraryCard, onCreate: (expiresInSeconds: Long, allowDownl
     )
 }
 
-/** Top bar while selecting: count, My List, watched, delete, select all. */
+/** Top bar while selecting: count, My List, watched, delete; group as series and select all behind "⋮". */
 @Composable
 fun SelectionBar(
     count: Int,
@@ -429,14 +444,30 @@ fun SelectionBar(
     onFavorite: () -> Unit,
     onWatched: () -> Unit,
     onDelete: () -> Unit,
+    onGroup: () -> Unit,
     onSelectAll: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Cancel selection", tint = Color.White) }
         Text("$count selected", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.weight(1f))
         IconButton(onClick = onFavorite) { Icon(Icons.Default.Add, contentDescription = "My List", tint = Color.White) }
         IconButton(onClick = onWatched) { Icon(Icons.Default.Visibility, contentDescription = "Mark watched", tint = Color.White) }
         IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.White) }
-        IconButton(onClick = onSelectAll) { Icon(Icons.Default.SelectAll, contentDescription = "Select all", tint = Color.White) }
+        Box {
+            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White) }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Select all") },
+                    leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
+                    onClick = { menuOpen = false; onSelectAll() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Group as series") },
+                    leadingIcon = { Icon(Icons.Default.VideoLibrary, contentDescription = null) },
+                    onClick = { menuOpen = false; onGroup() },
+                )
+            }
+        }
     }
 }

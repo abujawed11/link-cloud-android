@@ -5,6 +5,7 @@ import com.linkcloud.player.data.api.ApiClient
 import com.linkcloud.player.data.api.ApiException
 import com.linkcloud.player.data.api.FileItem
 import com.linkcloud.player.data.api.LibraryEvent
+import com.linkcloud.player.data.api.SeriesAssignment
 import com.linkcloud.player.data.auth.Account
 import com.linkcloud.player.data.auth.AuthRepository
 import com.linkcloud.player.data.db.LibraryDao
@@ -141,6 +142,15 @@ class LibraryRepository @Inject constructor(
         upsert(listOf(file), removed = emptySet())
     }
 
+    /** Puts files into a show by hand, or takes them out. */
+    suspend fun setSeries(items: Collection<SeriesAssignment>) {
+        if (items.isEmpty()) return
+        val saved = auth.authorized { api.setSeries(items) }
+        val byId = files.associateBy { it.id }
+        // The answer has no watch state: keep what we have, and don't load it as "never played".
+        upsert(saved.mapNotNull { f -> byId[f.id]?.let { f.copy(state = it.state) } }, removed = emptySet(), loadState = false)
+    }
+
     /** To the Trash. Returns the ids the server actually moved (for Undo). */
     suspend fun trash(ids: Collection<Int>): List<Int> {
         val moved = if (ids.size == 1) {
@@ -181,8 +191,11 @@ class LibraryRepository @Inject constructor(
         )
     }
 
-    /** Puts [changed] in the list (replacing or adding), drops [removed], saves the snapshot. */
-    private suspend fun upsert(changed: List<FileItem>, removed: Set<Int>) = refreshLock.withLock {
+    /**
+     * Puts [changed] in the list (replacing or adding), drops [removed], saves
+     * the snapshot. [loadState] false: [changed] brings no news about watch state.
+     */
+    private suspend fun upsert(changed: List<FileItem>, removed: Set<Int>, loadState: Boolean = true) = refreshLock.withLock {
         val account = auth.account ?: return@withLock
         if (changed.isEmpty() && removed.isEmpty()) return@withLock
         val byId = changed.associateBy { it.id }
@@ -190,7 +203,7 @@ class LibraryRepository @Inject constructor(
         val updated = kept + changed.filter { it.id !in removed }
         if (updated == files) return@withLock
         files = updated
-        sync.load(changed, replaceAll = false)
+        if (loadState) sync.load(changed, replaceAll = false)
         _state.update { it.copy(cards = toCards(updated), loaded = true) }
         saveSnapshot(account, updated)
     }

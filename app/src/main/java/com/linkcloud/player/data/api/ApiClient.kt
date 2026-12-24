@@ -5,6 +5,7 @@ import com.linkcloud.player.data.library.Dates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -183,6 +184,30 @@ class ApiClient @Inject constructor(
         }
         send(Request.Builder().url(url("/api/files/bulk")).post(body.toString().toRequestBody(JSON))) {
             json.decodeFromString(BulkEnvelope.serializer(), it).ids
+        }
+    }
+
+    // ───────── Shows set by hand ─────────
+
+    /**
+     * Puts files into a show, or takes them out (POST /api/files/series).
+     * Returns the saved files, WITHOUT their watch state; files that are gone
+     * are left out. The server takes at most 500 per call; longer lists are split.
+     */
+    suspend fun setSeries(items: Collection<SeriesAssignment>): List<FileItem> = withContext(Dispatchers.IO) {
+        items.chunked(500).flatMap { chunk ->
+            val rows = chunk.map {
+                buildJsonObject {
+                    put("id", it.fileId)
+                    put("series_name", it.seriesName)
+                    put("series_season", it.season)
+                    put("series_episode", it.episode)
+                }
+            }
+            val body = buildJsonObject { put("items", JsonArray(rows)) }
+            send(Request.Builder().url(url("/api/files/series")).post(body.toString().toRequestBody(JSON))) {
+                json.decodeFromString(FilesEnvelope.serializer(), it).files
+            }
         }
     }
 

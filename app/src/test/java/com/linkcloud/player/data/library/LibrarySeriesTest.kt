@@ -2,6 +2,7 @@ package com.linkcloud.player.data.library
 
 import com.linkcloud.player.data.api.FileItem
 import com.linkcloud.player.data.api.FileState
+import com.linkcloud.player.data.api.SeriesAssignment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -101,6 +102,42 @@ class LibrarySeriesTest {
                 e(3),
             ).nextUp.id,
         )
+    }
+
+    @Test fun groupingNumbersVideosInNameOrderAfterTakenOnes() {
+        val inShow = card(1, "Show.S01E01.mkv")
+        val series = LibrarySeries.group(listOf(inShow))
+        val picked = listOf(card(2, "clip 10.mkv"), card(3, "clip 2.mkv"), card(4, "Other.S01E02.mkv"))
+        assertEquals(
+            listOf(
+                SeriesAssignment(3, "Show", 1, 3), // 1 is in the show, 2 comes from a name
+                SeriesAssignment(2, "Show", 1, 4),
+                SeriesAssignment(4, "Show", 1, 2),
+            ),
+            SeriesEditing.planGroup(picked, " Show ", 1, series),
+        )
+    }
+
+    @Test fun groupingWithoutASeasonKeepsEachOnesOwn() {
+        val picked = listOf(card(1, "A.S01E01.mkv"), card(2, "A.S02E01.mkv"))
+        assertEquals("", SeriesEditing.suggestedSeason(picked))
+        assertEquals(listOf(1, 2), SeriesEditing.planGroup(picked, "B", null, emptyMap()).map { it.season })
+    }
+
+    @Test fun nextFreeEpisode() {
+        val series = LibrarySeries.group(listOf(card(1, "Show.S01E01.mkv"), card(2, "Show.S01E04.mkv")))
+        assertEquals(5, SeriesEditing.nextFreeEpisode(series, "show", 1, exceptId = 9))
+        assertEquals(2, SeriesEditing.nextFreeEpisode(series, "Show", 1, exceptId = 2))
+        assertEquals(1, SeriesEditing.nextFreeEpisode(series, "New", 1, exceptId = 9))
+    }
+
+    @Test fun formChecks() {
+        assertNull(SeriesEditing.validate("Show", "", "3", episodeRequired = true))
+        assertNull(SeriesEditing.validate("Show", "1", "", episodeRequired = false))
+        assertNotNull(SeriesEditing.validate(" ", "1", "3", episodeRequired = true))
+        assertNotNull(SeriesEditing.validate("---", "1", "3", episodeRequired = true))
+        assertNotNull(SeriesEditing.validate("Show", "1000", "3", episodeRequired = true))
+        assertNotNull(SeriesEditing.validate("Show", "1", "", episodeRequired = true))
     }
 
     @Test fun gridShowsEachShowOnce() {

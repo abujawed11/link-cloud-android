@@ -34,7 +34,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -371,6 +373,8 @@ class SeriesActions(
     val setFavorite: (Boolean) -> Unit,
     val setWatched: (Boolean) -> Unit,
     val select: () -> Unit,
+    val rename: () -> Unit,
+    val ungroup: () -> Unit,
     val delete: () -> Unit,
 )
 
@@ -408,6 +412,8 @@ fun SeriesActionsSheet(show: SeriesCard, actions: SeriesActions, onDismiss: () -
             } else {
                 ActionRow(Icons.Default.Visibility, "Mark series as watched", onClick = close { actions.setWatched(true) })
             }
+            ActionRow(Icons.Default.Edit, "Rename series", onClick = close(actions.rename))
+            ActionRow(Icons.Default.Close, "Ungroup (show as separate videos)", onClick = close(actions.ungroup))
             ActionRow(Icons.Default.CheckCircleOutline, "Select all episodes", onClick = close(actions.select))
             ActionRow(
                 Icons.Default.Delete,
