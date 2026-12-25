@@ -76,7 +76,13 @@ sealed interface VlcEvent {
  */
 @MainThread
 class VlcPlayer(private val libVlc: LibVLC) {
-    private val player = MediaPlayer(libVlc).apply { setEventListener(::onEvent) }
+    private val player = MediaPlayer(libVlc).apply {
+        setEventListener(::onEvent)
+        // Size the picture by its own area, not by how the phone is held. Otherwise LibVLC
+        // swaps width and height for a wide area on an upright phone (the video's page, the
+        // mini player), and the picture is drawn small with black all around it.
+        setUseOrientationFromBounds(true)
+    }
     private var attachedTo: VLCVideoLayout? = null
     private var released = false
 
