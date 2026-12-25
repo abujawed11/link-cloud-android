@@ -183,8 +183,10 @@ fun AppNavHost(vm: AppViewModel = hiltViewModel()) {
             }
         }
 
+        // Small also just after the mini player closes, not only while showMini: the closed video
+        // stays composed for a moment, and would cover the whole screen in black for that long.
         Box(
-            if (showMini) {
+            if (fullEntryId == null && !inPip) {
                 Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
